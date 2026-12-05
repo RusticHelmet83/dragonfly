@@ -1887,6 +1887,37 @@ func cooldownKey(it world.Item) string {
 	return name
 }
 
+func projectileTypeForItem(it world.Item) (string, bool) {
+	switch it.(type) {
+	case item.Snowball:
+		return entity.ProjectileSnowball, true
+	case item.Egg:
+		return entity.ProjectileEgg, true
+	case item.BottleOfEnchanting:
+		return entity.ProjectileBottleOfEnchanting, true
+	}
+	return "", false
+}
+
+// applyProjectileCooldown applies a ProjectileTuning.Cooldown override after
+// throwing a projectile item. A positive duration sets a server+client
+// cooldown; a zero or negative duration clears the client's throw delay.
+func (p *Player) applyProjectileCooldown(it world.Item) {
+	projType, ok := projectileTypeForItem(it)
+	if !ok {
+		return
+	}
+	cd := entity.ResolveProjectileTuning(p, projType).Cooldown
+	if cd == nil {
+		return
+	}
+	if *cd > 0 {
+		p.SetCooldown(it, *cd)
+		return
+	}
+	p.ResetCooldown(it)
+}
+
 // UseItem uses the item currently held in the player's main hand in the air. Generally, nothing happens,
 // unless the held item implements the item.Usable interface, in which case it will be activated.
 // This generally happens for items such as throwable items like snowballs.
@@ -1951,6 +1982,7 @@ func (p *Player) UseItem() {
 			p.startOffHandShieldBlockingInput()
 			return
 		}
+		p.applyProjectileCooldown(it)
 		// We only swing the player's arm if the item held actually does something. If it doesn't, there is no
 		// reason to swing the arm.
 		p.SwingArm()

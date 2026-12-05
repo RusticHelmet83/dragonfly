@@ -2,6 +2,7 @@ package entity
 
 import (
 	"sync"
+	"time"
 
 	"github.com/df-mc/dragonfly/server/world"
 	"github.com/go-gl/mathgl/mgl64"
@@ -37,6 +38,11 @@ type ProjectileTuning struct {
 	// movement only while the thrower is not on the ground. It defaults to true for every projectile except the
 	// fishing hook, which does not inherit the movement of the thrower in Java Edition.
 	InheritMotion *bool
+	// Cooldown overrides the use cooldown of the projectile item. A nil field
+	// leaves the default untouched. An explicit 0 duration clears the
+	// client-side throw delay (sending a 0-tick item cooldown) so throwables
+	// can be thrown at full CPS.
+	Cooldown *time.Duration
 }
 
 // Float returns a pointer to v, for the fields of ProjectileTuning.
@@ -44,6 +50,9 @@ func Float(v float64) *float64 { return &v }
 
 // Bool returns a pointer to v, for the fields of ProjectileTuning.
 func Bool(v bool) *bool { return &v }
+
+// Duration returns a pointer to v, for the fields of ProjectileTuning.
+func Duration(v time.Duration) *time.Duration { return &v }
 
 var projectileTuning = struct {
 	sync.RWMutex
@@ -84,6 +93,21 @@ func (t ProjectileTuning) overriddenBy(o ProjectileTuning) ProjectileTuning {
 	}
 	if o.InheritMotion != nil {
 		t.InheritMotion = o.InheritMotion
+	}
+	if o.Cooldown != nil {
+		t.Cooldown = o.Cooldown
+	}
+	return t
+}
+
+// ResolveProjectileTuning returns the effective tuning for owner and entityType,
+// merging the global tuning with ProjectileTuner if set.
+func ResolveProjectileTuning(owner world.Entity, entityType string) ProjectileTuning {
+	t := ProjectileTuningOf(entityType)
+	if ProjectileTuner != nil && owner != nil {
+		if o := ProjectileTuner(owner, entityType); o != nil {
+			t = t.overriddenBy(*o)
+		}
 	}
 	return t
 }
