@@ -16,10 +16,7 @@ const (
 	shieldAttackCooldown                     = time.Second / 2
 	shieldTickDuration                       = time.Second / 20
 	shieldExplosionKnockBackMultiplier       = 0.2
-	shieldItemName                           = "minecraft:shield"
-
-	shieldAttackerKnockBackForce  = 0.4
-	shieldAttackerKnockBackHeight = 0.4
+	shieldItemName       = "minecraft:shield"
 )
 
 // shieldState holds the player's active shield input, timing and transient visual state.
@@ -73,11 +70,6 @@ const (
 	shieldHandMain shieldHand = iota
 	shieldHandOff
 )
-
-// shieldKnockBacker is implemented by attackers that can be knocked back when their melee hit is blocked.
-type shieldKnockBacker interface {
-	KnockBack(src mgl64.Vec3, force, height float64)
-}
 
 // ShieldBlocking returns true if the player is currently blocking with a shield.
 func (p *Player) ShieldBlocking() bool {
@@ -345,20 +337,6 @@ func (p *Player) canStartOffHandShieldBlockingInput() bool {
 	return p.canStartShieldBlockingInput(item.Stack{})
 }
 
-// knockBackShieldAttacker knocks back a blocked melee attacker.
-func (p *Player) knockBackShieldAttacker(src world.DamageSource) bool {
-	attack, ok := src.(entity.AttackDamageSource)
-	if !ok {
-		return false
-	}
-	attacker, ok := attack.Attacker.(shieldKnockBacker)
-	if !ok {
-		return false
-	}
-	attacker.KnockBack(p.Position(), shieldAttackerKnockBackForce, shieldAttackerKnockBackHeight)
-	return true
-}
-
 // blockDamageWithShield applies shield effects and reports whether dmg was blocked.
 func (p *Player) blockDamageWithShield(dmg float64, src world.DamageSource, info world.ShieldBlockInfo) bool {
 	if info.Source != nil {
@@ -380,7 +358,9 @@ func (p *Player) blockDamageWithShield(dmg float64, src world.DamageSource, info
 	} else {
 		p.recordShieldBlock(durabilityDamage, nil, 0)
 	}
-	p.knockBackShieldAttacker(src)
+	// Java Edition (LivingEntity.blockedByItem) only knocks back the attacker
+	// when !fullyBlocked; since shields here block 100% of melee damage, no
+	// recoil knockback is applied to the attacker.
 	if cooldown, ok, viaSwap := shieldDisableCooldownFrom(src); ok {
 		if attack, isAttack := src.(entity.AttackDamageSource); isAttack && viaSwap {
 			if a, isPlayer := attack.Attacker.(*Player); isPlayer {

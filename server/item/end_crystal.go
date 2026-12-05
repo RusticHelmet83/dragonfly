@@ -39,6 +39,12 @@ func (e EndCrystal) UseOnBlock(pos cube.Pos, _ cube.Face, _ mgl64.Vec3, tx *worl
 	// including the placing player.
 	box := cube.Box(0, 0, 0, 1, 2, 1).Translate(above.Vec3())
 	for entity := range tx.EntitiesWithin(box.Grow(2)) {
+		if fs, ok := entity.(world.FakeSpectator); ok && fs.IsFakeSpectating() {
+			continue
+		}
+		if g, ok := entity.(interface{ GameMode() world.GameMode }); ok && !g.GameMode().HasCollision() {
+			continue
+		}
 		if entity.H().Type().BBox(entity).Translate(entity.Position()).IntersectsWith(box) {
 			return false
 		}

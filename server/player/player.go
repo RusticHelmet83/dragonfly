@@ -101,6 +101,12 @@ type playerData struct {
 	reachSwapSpear item.Stack
 	reachSwapAt    time.Time
 
+	// lastGlideVel and lastGlideAt store the horizontal velocity and timestamp
+	// of the last tick the player was gliding with an elytra, used for elytra
+	// bouncing.
+	lastGlideVel mgl64.Vec3
+	lastGlideAt  time.Time
+
 	// velAge is the number of ticks since the last movement packet was handled. It is used to
 	// expire data.Vel once a client stops sending movement, see Tick.
 	velAge int
@@ -897,15 +903,31 @@ func (p *Player) FinalDamageFrom(dmg float64, src world.DamageSource) float64 {
 	return dmg
 }
 
-// Explode ...
+// Explode applies explosion damage and Java-parity knockback to the player.
 func (p *Player) Explode(src world.ExplosionSource, impact float64) {
-	explosionPos := src.Position()
-	diff := p.Position().Sub(explosionPos)
-	_, result := p.Hurt(math.Floor((impact*impact+impact)*3.5*src.Size()*2+1), entity.ExplosionDamageSource{Source: src})
-	if result.Blocked() {
-		impact *= shieldExplosionKnockBackMultiplier
+	if p.Dead() || !p.GameMode().HasCollision() || p.IsFakeSpectating() {
+		return
 	}
-	p.knockBack(explosionPos, impact, diff[1]/diff.Len()*impact)
+	explosionPos := src.Position()
+	p.Hurt(math.Floor((impact*impact+impact)*3.5*src.Size()*2+1), entity.ExplosionDamageSource{Source: src})
+	if !p.GameMode().AllowsTakingDamage() && p.Flying() {
+		return
+	}
+	dir := entity.EyePosition(p).Sub(explosionPos)
+	if l := dir.Len(); l > 1e-4 {
+		dir = dir.Mul(1 / l)
+	} else {
+		dir = mgl64.Vec3{}
+	}
+	var blastProtLevels int
+	for _, it := range p.Armour().Items() {
+		if e, ok := it.Enchantment(enchantment.BlastProtection); ok {
+			blastProtLevels += e.Level()
+		}
+	}
+	kbResistance := min(1.0, float64(blastProtLevels)*0.15)
+	knockback := dir.Mul(impact * (1.0 - kbResistance))
+	p.SetVelocity(p.Velocity().Add(knockback))
 }
 
 // SetAbsorption sets the absorption health of a player. This extra health shows as golden hearts and do not
@@ -1447,6 +1469,46 @@ func (p *Player) StopFlying() {
 	p.session().SendGameMode(p)
 }
 
+// ElytraBounceEnabled, if non-nil, is called to check if Java-style elytra
+// bouncing is allowed for a player. Disabled while nil.
+var ElytraBounceEnabled func(p *Player) bool
+
+// ElytraBounceWindow is the time after gliding stops/lands during which a
+// sprint-jump preserves the glide's horizontal momentum instead of applying
+// ground friction.
+var ElytraBounceWindow = 200 * time.Millisecond
+
+// ElytraBounceMaxSpeed is the maximum horizontal speed in blocks/tick (~21 b/s)
+// that an elytra bounce can reach.
+var ElytraBounceMaxSpeed = 1.05
+
+// tryElytraBounce checks if a ground jump qualifies as an elytra bounce and
+// applies the preserved glide momentum + sprint-jump boost via SetVelocity.
+func (p *Player) tryElytraBounce(jumpVel float64) bool {
+	if ElytraBounceEnabled == nil || !p.Sprinting() || p.lastGlideAt.IsZero() || time.Since(p.lastGlideAt) > ElytraBounceWindow {
+		return false
+	}
+	chest := p.Armour().Chestplate()
+	if _, ok := chest.Item().(item.Elytra); !ok || chest.Durability() < 2 {
+		return false
+	}
+	if !ElytraBounceEnabled(p) {
+		return false
+	}
+	horiz := p.lastGlideVel.Mul(0.99)
+	p.lastGlideAt, p.lastGlideVel = time.Time{}, mgl64.Vec3{}
+
+	yawRad := p.Rotation().Yaw() * (math.Pi / 180.0)
+	horiz = horiz.Add(mgl64.Vec3{-math.Sin(yawRad) * 0.2, 0, math.Cos(yawRad) * 0.2})
+	if l := horiz.Len(); l > ElytraBounceMaxSpeed && l > 0 {
+		horiz = horiz.Mul(ElytraBounceMaxSpeed / l)
+	}
+	vel := mgl64.Vec3{horiz.X(), jumpVel, horiz.Z()}
+	p.data.Vel = vel
+	p.SetVelocity(vel)
+	return true
+}
+
 // Jump makes the player jump if they are on ground. It exhausts the player by 0.05 food points, an additional 0.15
 // is exhausted if the player is sprint jumping.
 func (p *Player) Jump() {
@@ -1460,9 +1522,11 @@ func (p *Player) Jump() {
 		if e, ok := p.Effect(effect.JumpBoost); ok {
 			jumpVel = float64(e.Level()) / 10
 		}
-		// Only the vertical part is set: the horizontal movement of the last movement packet is
-		// still accurate and is needed for spear charges and impulses.
-		p.data.Vel[1] = jumpVel
+		if !p.tryElytraBounce(jumpVel) {
+			// Only the vertical part is set: the horizontal movement of the last movement packet is
+			// still accurate and is needed for spear charges and impulses.
+			p.data.Vel[1] = jumpVel
+		}
 	}
 	if p.Sprinting() {
 		p.Exhaust(0.2)
@@ -2919,6 +2983,15 @@ func (p *Player) swapBaseDamage(weapon, held item.Stack) (dmg, enchantBonus floa
 	return max(dmg, 0), enchantBonus
 }
 
+// AllowMaceWhileGliding controls whether mace smash hits and attribute swaps
+// (such as Breach and Density swaps) are allowed while the player is gliding
+// with an elytra.
+//
+// False (default) matches Java Edition: smash hits and attribute swaps do not
+// work while gliding. True matches Bedrock Edition: both are allowed while
+// gliding.
+var AllowMaceWhileGliding = false
+
 // attributeSwapSource returns the item that the base attack damage should be
 // taken from if the attack happening now is an attribute swap. The swap is
 // consumed, so it applies to a single attack only.
@@ -2926,6 +2999,9 @@ func (p *Player) attributeSwapSource() (item.Stack, bool) {
 	prev, at := p.swapFrom, p.swapAt
 	p.swapFrom, p.swapAt = item.Stack{}, time.Time{}
 	if AttributeSwapEnabled == nil || prev.Empty() || time.Since(at) > AttributeSwapWindow {
+		return item.Stack{}, false
+	}
+	if !AllowMaceWhileGliding && p.Gliding() {
 		return item.Stack{}, false
 	}
 	// Only weapons carry base attack damage worth swapping from. Switching from
@@ -2957,8 +3033,7 @@ func holdsTotem(e world.Entity) bool {
 // maceSmashing checks if the player is currently falling far enough for an
 // attack with a mace to be a smash attack.
 func (p *Player) maceSmashing() bool {
-	_, slowFalling := p.Effect(effect.SlowFalling)
-	return p.fallDistance > item.MaceSmashMinFall && !p.OnGround() && !p.Flying() && !p.Gliding() && !slowFalling
+	return p.fallDistance > item.MaceSmashMinFall && !p.OnGround() && !p.Flying() && (AllowMaceWhileGliding || !p.Gliding())
 }
 
 // MaceWindBurstLaunchScale is no longer used: Wind Burst is an explosion with the knockback multiplier of
@@ -3256,6 +3331,12 @@ func (p *Player) obstructedPos(pos cube.Pos, b world.Block) (obstructed, selfOnl
 	}
 
 	for e := range p.tx.EntitiesWithin(cube.Box(-3, -3, -3, 3, 3, 3).Translate(pos.Vec3())) {
+		if fs, ok := e.(world.FakeSpectator); ok && fs.IsFakeSpectating() {
+			continue
+		}
+		if g, ok := e.(interface{ GameMode() world.GameMode }); ok && !g.GameMode().HasCollision() {
+			continue
+		}
 		t := e.H().Type()
 		switch t {
 		case entity.ItemType, entity.ArrowType, entity.ExperienceOrbType:
@@ -3512,6 +3593,8 @@ func (p *Player) Move(deltaPos mgl64.Vec3, deltaYaw, deltaPitch float64) {
 	horizontalVel := deltaPos
 	horizontalVel[1] = 0
 	if p.Gliding() {
+		p.lastGlideVel = horizontalVel
+		p.lastGlideAt = time.Now()
 		if deltaPos.Y() >= -0.5 {
 			p.fallDistance = 1.0
 		}
