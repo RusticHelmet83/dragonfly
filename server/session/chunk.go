@@ -12,9 +12,8 @@ import (
 	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
 )
 
-// subChunkRequests is set to true to enable the sub-chunk request system. This can (likely) cause unexpected issues,
-// but also solves issues with block entities such as item frames and lecterns as of v1.19.10.
-const subChunkRequests = true
+// subChunkRequests is set to false so full chunks are sent via LevelChunk instead of sub-chunk requests.
+const subChunkRequests = false
 
 // ViewChunk ...
 func (s *Session) ViewChunk(pos world.ChunkPos, dim world.Dimension, blockEntities map[cube.Pos]world.Block, c *chunk.Chunk) {
