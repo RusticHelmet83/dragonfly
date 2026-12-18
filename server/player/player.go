@@ -1139,12 +1139,19 @@ func (p *Player) dropItems() {
 	p.experience.Reset()
 	p.session().SendExperience(p.ExperienceLevel(), p.ExperienceProgress())
 
+	// Like Java's LivingEntity#createItemStackToDrop with randomly set: the items spawn at hand height
+	// (eye height - 0.3) and are flung out in a random direction with a power of up to 0.5 blocks/tick and
+	// 0.2 upwards. Nothing of the victim's own motion carries over: when items fly far after a mace smash,
+	// that is the Wind Burst explosion pushing the freshly dropped items, see entity.WindBurstExplosion.
+	dropPos := pos.Add(mgl64.Vec3{0, p.EyeHeight() - 0.3})
+
 	p.MoveItemsToInventory()
 	for _, it := range append(p.inv.Clear(), append(p.armour.Clear(), p.offHand.Clear()...)...) {
 		if _, ok := it.Enchantment(enchantment.CurseOfVanishing); ok {
 			continue
 		}
-		opts := world.EntitySpawnOpts{Position: pos, Velocity: mgl64.Vec3{rand.Float64()*0.2 - 0.1, 0.2, rand.Float64()*0.2 - 0.1}}
+		power, dir := rand.Float64()*0.5, rand.Float64()*2*math.Pi
+		opts := world.EntitySpawnOpts{Position: dropPos, Velocity: mgl64.Vec3{-math.Sin(dir) * power, 0.2, math.Cos(dir) * power}}
 		p.tx.AddEntity(entity.NewItem(opts, it))
 	}
 }

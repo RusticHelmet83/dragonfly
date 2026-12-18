@@ -174,9 +174,14 @@ func windExplosion(tx *world.Tx, impact mgl64.Vec3, radius, force float64, windC
 		if other.H().Type() == WindChargeType {
 			continue
 		}
-		living, ok := other.(Living)
-		if !ok || living.Dead() {
-			continue
+		// Item entities are pushed too, like in Java: wind charges and Wind Burst
+		// launch loose items (including the drops of a player that was just killed).
+		isItem := other.H().Type() == ItemType
+		if !isItem {
+			living, ok := other.(Living)
+			if !ok || living.Dead() {
+				continue
+			}
 		}
 		if fs, ok := other.(world.FakeSpectator); ok && fs.IsFakeSpectating() {
 			continue
@@ -206,6 +211,9 @@ func windExplosion(tx *world.Tx, impact mgl64.Vec3, radius, force float64, windC
 		origin := other.Position()
 		if eyed, ok := other.(interface{ EyeHeight() float64 }); ok {
 			origin[1] += eyed.EyeHeight()
+		} else if isItem {
+			// Java uses the eye position of item entities too, which is 85% of their height.
+			origin[1] += other.H().Type().BBox(other).Height() * 0.85
 		}
 		delta := origin.Sub(impact)
 		if delta.LenSqr() == 0 {
