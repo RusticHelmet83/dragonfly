@@ -2,6 +2,7 @@ package entity
 
 import (
 	"math"
+	"time"
 
 	"github.com/df-mc/dragonfly/server/block/cube"
 	"github.com/df-mc/dragonfly/server/block/cube/trace"
@@ -70,12 +71,17 @@ func DeflectProjectile(e world.Entity, by world.Entity, dir mgl64.Vec3) bool {
 	if !ok || !b.conf.Deflectable || b.collided || b.close {
 		return false
 	}
+	// Like Java's WindCharge, a charge can't be deflected during its first 5 ticks.
+	if !b.deflected && ent.data.Age < 5*time.Second/20 {
+		return false
+	}
 	speed := ent.Velocity().Len()
 	if speed == 0 || dir.LenSqr() == 0 {
 		return false
 	}
 	ent.SetVelocity(dir.Normalize().Mul(speed))
 	b.conf.Owner = by.H()
+	b.deflected = true
 	// The deflected projectile may hit entities it already passed again, and its
 	// new owner is ignored for the first few ticks so it cannot hit them.
 	b.collidedEntities = nil
@@ -148,7 +154,22 @@ func windChargeBurst(e *Ent, tx *world.Tx, impact mgl64.Vec3, direct world.Entit
 	}
 
 	if living, ok := direct.(Living); ok && !living.Dead() {
-		living.Hurt(1, ProjectileDamageSource{Projectile: e, Owner: owner})
+		// Like Java, the direct hit deals 1 damage and knocks the target back from the charge. The charge
+		// itself is configured with no damage, so the regular projectile hit handling doesn't do this.
+		if _, result := living.Hurt(1, ProjectileDamageSource{Projectile: e, Owner: owner}); result.Accepted() {
+			force, height := 0.45, 0.3608
+			if ProjectileKnockback != nil && owner != nil {
+				if f, h, ok := ProjectileKnockback(owner, e); ok {
+					force, height = f, h
+				}
+			}
+			// The velocity of the charge is already zeroed when it hits, so the direction is from where it came.
+			from := impact
+			if b, ok := e.Behaviour().(*ProjectileBehaviour); ok {
+				from = b.PreviousPosition()
+			}
+			living.KnockBack(from, force, height)
+		}
 	}
 
 	windExplosion(tx, impact, windChargeBurstRadius, windChargeBurstForce, true)
@@ -174,14 +195,10 @@ func windExplosion(tx *world.Tx, impact mgl64.Vec3, radius, force float64, windC
 		if other.H().Type() == WindChargeType {
 			continue
 		}
-		// Item entities are pushed too, like in Java: wind charges and Wind Burst
-		// launch loose items (including the drops of a player that was just killed).
-		isItem := other.H().Type() == ItemType
-		if !isItem {
-			living, ok := other.(Living)
-			if !ok || living.Dead() {
-				continue
-			}
+		// Like in Java, every entity is pushed by the explosion, not only living ones: loose items, ender pearls,
+		// arrows and other projectiles fly away too. Wind charges themselves ignore it.
+		if living, ok := other.(Living); ok && living.Dead() {
+			continue
 		}
 		if fs, ok := other.(world.FakeSpectator); ok && fs.IsFakeSpectating() {
 			continue
@@ -211,8 +228,8 @@ func windExplosion(tx *world.Tx, impact mgl64.Vec3, radius, force float64, windC
 		origin := other.Position()
 		if eyed, ok := other.(interface{ EyeHeight() float64 }); ok {
 			origin[1] += eyed.EyeHeight()
-		} else if isItem {
-			// Java uses the eye position of item entities too, which is 85% of their height.
+		} else {
+			// Java uses the eye position of other entities too, which is 85% of their height by default.
 			origin[1] += other.H().Type().BBox(other).Height() * 0.85
 		}
 		delta := origin.Sub(impact)
@@ -223,18 +240,21 @@ func windExplosion(tx *world.Tx, impact mgl64.Vec3, radius, force float64, windC
 
 		box := other.H().Type().BBox(other).Translate(other.Position())
 		power := (1 - dist) * windChargeSeenPercent(tx, impact, box) * force
+		// Blast Protection lowers the knockback of explosions, like Java's explosion_knockback_resistance.
+		if res, ok := other.(interface{ ExplosionKnockbackResistance() float64 }); ok {
+			power *= 1 - res.ExplosionKnockbackResistance()
+		}
 		knockback := direction.Mul(power)
 
 		if windCharge {
-			// Fall damage is negated above the height of the burst, but the fall
-			// distance keeps counting so a mace smash is still possible. Java only
-			// does this for explosions caused by a wind charge.
+			// Like Java's ServerPlayer.onExplosionHit, a wind charge explosion makes the fall damage of the player
+			// negated above the height the player was at. The fall distance isn't touched.
 			if neg, ok := other.(interface{ NegateFallDamageAbove(y float64) }); ok {
-				neg.NegateFallDamageAbove(min(impact[1], other.Position()[1]) - 0.01)
+				neg.NegateFallDamageAbove(other.Position()[1])
 			}
-			if reset, ok := other.(interface{ ResetFallDistance() }); ok {
-				reset.ResetFallDistance()
-			}
+		} else if clr, ok := other.(interface{ ClearFallGrace() }); ok {
+			// Any other explosion, such as Wind Burst, ends the grace period of the negation.
+			clr.ClearFallGrace()
 		}
 		if impulse, ok := other.(interface{ AddImpulse(mgl64.Vec3) }); ok {
 			// Players keep the motion they already have, like Java's pushFromExplosion.

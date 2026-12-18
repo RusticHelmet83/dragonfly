@@ -128,10 +128,10 @@ func (a *Armour) DamageReduction(dmg float64, src world.DamageSource) float64 {
 		// reduction is decreased by the toughness armour value. Effective armour points will at minimum be 20% of
 		// armour points.
 		reduction := 0.04 * math.Max(defencePoints*0.2, defencePoints-dmg/(2+toughness/4))
-		// Armour penetration (the Breach enchantment) lowers the damage reduction
-		// of the armour by a number of percentage points, to a minimum of 0.
+		// Armour penetration (the Breach enchantment) scales the effectiveness of the armour, like Java's
+		// armor_effectiveness: the armour fraction is multiplied by (1 - penetration), to a minimum of 0.
 		if p, ok := src.(interface{ ArmourPenetrationFraction() float64 }); ok {
-			reduction = math.Max(0, reduction-math.Max(p.ArmourPenetrationFraction(), 0))
+			reduction *= math.Max(0, 1-math.Max(p.ArmourPenetrationFraction(), 0))
 		}
 		dmg -= dmg * reduction
 	}

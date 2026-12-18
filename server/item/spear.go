@@ -49,7 +49,7 @@ func (s Spear) BaseMiningEfficiency(world.Block) float64 {
 // DurabilityInfo ...
 func (s Spear) DurabilityInfo() DurabilityInfo {
 	return DurabilityInfo{
-		MaxDurability:    s.Tier.Durability + 1,
+		MaxDurability:    s.Tier.Durability,
 		BrokenItem:       simpleItem(Stack{}),
 		AttackDurability: 1,
 	}

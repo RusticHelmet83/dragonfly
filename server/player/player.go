@@ -75,9 +75,7 @@ type playerData struct {
 	fireTicks    int64
 	fallDistance float64
 
-	// fallNegate, fallNegateY, fallNegateAir and fallNegateUntil implement the
-	// negation of fall damage after a wind charge burst. See
-	// NegateFallDamageAbove.
+	// See NegateFallDamageAbove for the fall damage negation after a wind charge burst.
 	// swapFrom and swapAt hold the item that was in the main hand before the
 	// last hotbar slot change and when it happened. They implement attribute
 	// swapping, see AttributeSwapEnabled.
@@ -120,10 +118,12 @@ type playerData struct {
 	hasMotionOverride bool
 	motionOverrideAge int
 
-	fallNegate      bool
-	fallNegateAir   bool
-	fallNegateY     float64
-	fallNegateUntil time.Time
+	// fallImpact, fallImpactY and fallGraceUntil implement Java's current impulse context: after a wind
+	// charge burst or a mace smash, fall damage is only dealt for the part of the fall below fallImpactY. The
+	// context ends on landing (once the grace period is over), see NegateFallDamageAbove.
+	fallImpact     bool
+	fallImpactY    float64
+	fallGraceUntil time.Time
 
 	breathing         bool
 	airSupplyTicks    int
@@ -363,14 +363,53 @@ func (p *Player) SendMapData(id int64, pixels []color.RGBA) {
 	p.session().SendMapData(id, pixels)
 }
 
-// NegateFallDamageAbove negates the fall damage the player takes for the part
-// of its next fall that happens above the height y. This is used by wind charge
-// bursts: the fall distance of the player keeps accumulating, so a mace smash is
-// still possible, but landing at or above y deals no fall damage. The negation
-// ends once the player lands, or after 15 seconds.
+// impulseGrace is the time after a wind charge burst or a mace smash during which the impulse context can't be
+// ended by touching the ground, like Java's 40 tick currentImpulseContextResetGraceTime.
+const impulseGrace = 40 * time.Second / 20
+
+// NegateFallDamageAbove negates the fall damage the player takes for the part of its fall that happens above the
+// height y. This mirrors Java's setIgnoreFallDamageFromCurrentImpulse(true, pos), which wind charge bursts and mace
+// smashes use: the fall distance of the player keeps accumulating, so a mace smash is still possible, but landing at
+// or above y deals no fall damage. It also starts a grace period of 40 ticks during which touching the ground doesn't
+// end the negation. Otherwise it ends when the player lands, the next time the player touches the ground after the
+// grace period, enters a liquid or teleports.
 func (p *Player) NegateFallDamageAbove(y float64) {
-	p.fallNegate, p.fallNegateAir, p.fallNegateY = true, false, y
-	p.fallNegateUntil = time.Now().Add(15 * time.Second)
+	p.fallImpact, p.fallImpactY = true, y
+	if until := time.Now().Add(impulseGrace); until.After(p.fallGraceUntil) {
+		p.fallGraceUntil = until
+	}
+}
+
+// ClearFallGrace ends the grace period of the fall damage negation of NegateFallDamageAbove without ending the
+// negation itself. Java does this for every explosion that isn't caused by a wind charge, such as the one of Wind
+// Burst: setIgnoreFallDamageFromCurrentImpulse(false, ...).
+func (p *Player) ClearFallGrace() {
+	p.fallGraceUntil = time.Time{}
+}
+
+// resetImpulseContext ends the negation of fall damage.
+func (p *Player) resetImpulseContext() {
+	p.fallImpact = false
+	p.fallGraceUntil = time.Time{}
+}
+
+// tryResetImpulseContext ends the negation of fall damage unless the grace period is still running.
+func (p *Player) tryResetImpulseContext() {
+	if !time.Now().Before(p.fallGraceUntil) {
+		p.resetImpulseContext()
+	}
+}
+
+// ExplosionKnockbackResistance returns the fraction (0-1) of the knockback of explosions the player resists, like
+// Java's explosion_knockback_resistance attribute: Blast Protection adds 0.15 per level on every piece of armour.
+func (p *Player) ExplosionKnockbackResistance() float64 {
+	sum := 0.0
+	for _, it := range p.Armour().Items() {
+		if e, ok := it.Enchantment(enchantment.BlastProtection); ok {
+			sum += 0.15 * float64(e.Level())
+		}
+	}
+	return min(sum, 1)
 }
 
 // ResetFallDistance resets the player's fall distance.
@@ -689,30 +728,30 @@ func (p *Player) Heal(health float64, source world.HealingSource) float64 {
 
 // updateFallState is called to update the entities falling state.
 func (p *Player) updateFallState(distanceThisTick float64) {
-	if p.fallNegate && time.Now().After(p.fallNegateUntil) {
-		p.fallNegate, p.fallNegateAir = false, false
-	}
-	if p.fallNegate && !p.OnGround() {
-		p.fallNegateAir = true
-	}
 	switch {
 	case p.OnGround():
 		p.fallDistance -= distanceThisTick
-		if p.fallNegate && p.fallNegateAir {
-			// Fall damage is only dealt for the part of the fall that happened
-			// below the height of the burst.
-			p.fallNegate, p.fallNegateAir = false, false
-			p.fallDistance = max(0, min(p.fallDistance, p.fallNegateY-p.Position()[1]))
+		if p.fallImpact && p.fallDistance > 0 {
+			// Fall damage is only dealt for the part of the fall that happened below the height of the impulse.
+			effective := min(p.fallDistance, p.fallImpactY-p.Position()[1])
+			p.fallDistance = max(effective, 0)
+			if effective <= 0 {
+				p.resetImpulseContext()
+			}
 		}
 		// Landing while gliding with an elytra never deals fall damage.
 		if p.fallDistance > 3 && !p.gliding {
 			p.fall(p.fallDistance)
 		}
 		p.ResetFallDistance()
+		p.tryResetImpulseContext()
 	case distanceThisTick < 0 && distanceThisTick < p.fallDistance:
 		p.fallDistance -= distanceThisTick
 	default:
 		p.ResetFallDistance()
+		if p.inLiquid() {
+			p.tryResetImpulseContext()
+		}
 	}
 }
 
@@ -909,7 +948,8 @@ func (p *Player) Explode(src world.ExplosionSource, impact float64) {
 		return
 	}
 	explosionPos := src.Position()
-	p.Hurt(math.Floor((impact*impact+impact)*3.5*src.Size()*2+1), entity.ExplosionDamageSource{Source: src})
+	// Java Edition (ExplosionDamageCalculator#getEntityDamageAmount) doesn't round the damage down.
+	p.Hurt((impact*impact+impact)*3.5*src.Size()*2+1, entity.ExplosionDamageSource{Source: src})
 	if !p.GameMode().AllowsTakingDamage() && p.Flying() {
 		return
 	}
@@ -919,15 +959,9 @@ func (p *Player) Explode(src world.ExplosionSource, impact float64) {
 	} else {
 		dir = mgl64.Vec3{}
 	}
-	var blastProtLevels int
-	for _, it := range p.Armour().Items() {
-		if e, ok := it.Enchantment(enchantment.BlastProtection); ok {
-			blastProtLevels += e.Level()
-		}
-	}
-	kbResistance := min(1.0, float64(blastProtLevels)*0.15)
-	knockback := dir.Mul(impact * (1.0 - kbResistance))
-	p.SetVelocity(p.Velocity().Add(knockback))
+	knockback := dir.Mul(impact * (1.0 - p.ExplosionKnockbackResistance()))
+	// Like Java's pushFromExplosion, the knockback is added to the motion the client has right now.
+	p.AddImpulse(knockback)
 }
 
 // SetAbsorption sets the absorption health of a player. This extra health shows as golden hearts and do not
@@ -2433,6 +2467,13 @@ func (p *Player) attackEntity(e world.Entity, jab bool) bool {
 
 	if smash {
 		p.smashEffects(e, force, height, fallDistance, i)
+	} else if isMace && isLiving && fallDistance >= item.MaceSmashMinFall && !p.Flying() {
+		// Java's Wind Burst only requires a fall distance of at least 1.5 and a player that isn't creative-flying,
+		// it doesn't care about gliding (which stops a smash) or the exact 1.5 edge. The fall distance isn't reset,
+		// like in Java where only a smash resets it.
+		if wb, ok := i.Enchantment(enchantment.WindBurst); ok {
+			entity.WindBurstExplosion(p.tx, p.Position(), enchantment.WindBurst.Radius(wb.Level()), enchantment.WindBurst.KnockbackMultiplier(wb.Level()))
+		}
 	}
 	return true
 }
@@ -2653,7 +2694,22 @@ func (p *Player) tickSpearCharge(spear item.Spear) {
 			return
 		}
 		living, ok := target.e.(entity.Living)
-		if !ok || living.Dead() {
+		if !ok {
+			// Like in Java, a charge that is fast enough to knock back also deflects redirectable projectiles, such
+			// as wind charges, and makes the player their owner. It has the same contact cooldown as any target.
+			id := target.e.H().UUID()
+			if until, ok := p.spearChargeHits[id]; ok && now.Before(until) {
+				continue
+			}
+			if knockbackStage && attackerSpeed >= spear.ChargeKnockbackSpeedRequirement() {
+				if entity.DeflectProjectile(target.e, p, look) {
+					p.spearChargeHits[id] = now.Add(time.Second / 2)
+					p.tx.PlaySound(target.e.Position(), sound.Attack{Damage: true})
+				}
+			}
+			continue
+		}
+		if living.Dead() {
 			continue
 		}
 		id := target.e.H().UUID()
@@ -3109,9 +3165,11 @@ func (p *Player) smashEffects(target world.Entity, force, height, fallDistance f
 	// 0.01 so it does not stick to the ground), keeps the horizontal motion, and makes the fall below the point of
 	// the smash the only part of the next fall that can deal fall damage.
 	p.SetClientMotionY(0.01)
-	if !p.fallNegate || p.fallNegateY > p.Position()[1] {
-		p.NegateFallDamageAbove(p.Position()[1] - 0.01)
+	y := p.Position()[1]
+	if p.fallImpact && p.fallImpactY <= y {
+		y = p.fallImpactY
 	}
+	p.NegateFallDamageAbove(y)
 
 	// Entities around the target are pushed away from it with a power that falls off with the distance, twice as
 	// much after a heavy smash (a fall of more than 5 blocks).
@@ -3550,6 +3608,7 @@ func (p *Player) teleport(pos mgl64.Vec3) {
 	p.data.Pos = pos
 	p.data.Vel = mgl64.Vec3{}
 	p.ResetFallDistance()
+	p.resetImpulseContext()
 }
 
 // SmoothTeleport moves the player to pos like Teleport, but without the

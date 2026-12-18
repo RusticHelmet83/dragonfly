@@ -70,6 +70,10 @@ type ProjectileBehaviourConfig struct {
 	// Drag is used to reduce all axes of the velocity every tick. Velocity is
 	// multiplied with (1-Drag) every tick.
 	Drag float64
+	// WaterDrag, if non-zero, replaces Drag while the projectile is in water. Java's thrown projectiles (ender
+	// pearls, snowballs, eggs, potions and bottles) keep only 80% of their velocity per tick in water, which is a
+	// WaterDrag of 0.2, whatever drag they have in the air.
+	WaterDrag float64
 	// Damage specifies the base damage dealt by the Projectile. If set to a
 	// negative number, entities hit are not hurt at all and are not knocked
 	// back. The base damage is multiplied with the velocity of the projectile
@@ -185,6 +189,19 @@ type ProjectileBehaviour struct {
 
 	collidedEntities []*world.EntityHandle
 	portalTravel     bool
+
+	// prevPos is the position the projectile had at the start of the tick it is
+	// being processed in, like Java's oldPosition(). deflected is true once the
+	// projectile was redirected by an entity.
+	prevPos   mgl64.Vec3
+	deflected bool
+}
+
+// PreviousPosition returns the position the projectile had at the start of the
+// tick it last moved in, which is where an ender pearl teleports its owner to,
+// like Java's ThrownEnderpearl.
+func (lt *ProjectileBehaviour) PreviousPosition() mgl64.Vec3 {
+	return lt.prevPos
 }
 
 // Owner returns the owner of the projectile.
@@ -241,6 +258,7 @@ func (lt *ProjectileBehaviour) Tick(e *Ent, tx *world.Tx) *Movement {
 		return nil
 	}
 	vel := e.Velocity()
+	lt.prevPos = e.Position()
 	m, result := lt.tickMovement(e, tx)
 	e.data.Pos, e.data.Vel, e.data.Rot = m.pos, m.vel, m.rot
 
@@ -440,6 +458,12 @@ func (lt *ProjectileBehaviour) tickMovement(e *Ent, tx *world.Tx) (*Movement, tr
 	pos, vel := e.Position(), e.Velocity()
 	viewers := tx.Viewers(pos)
 
+	if lt.conf.WaterDrag > 0 && projectileInWater(tx, e) {
+		saved := lt.mc.Drag
+		lt.mc.Drag = lt.conf.WaterDrag
+		defer func() { lt.mc.Drag = saved }()
+	}
+
 	velBefore := vel
 	vel = lt.mc.applyHorizontalForces(tx, pos, lt.mc.applyVerticalForces(vel))
 	rot := cube.Rotation{
@@ -550,4 +574,12 @@ func (lt *ProjectileBehaviour) ignores(e *Ent) trace.EntityFilter {
 			}
 		}
 	}
+}
+
+// projectileInWater checks if the centre of the bounding box of the projectile e is inside of water.
+func projectileInWater(tx *world.Tx, e *Ent) bool {
+	box := e.H().Type().BBox(e)
+	centre := e.Position().Add(box.Min().Add(box.Max()).Mul(0.5))
+	liq, ok := tx.Liquid(cube.PosFromVec3(centre))
+	return ok && liq.LiquidType() == "water"
 }

@@ -35,6 +35,10 @@ type ExplosionConfig struct {
 	UnblockableByShield bool
 	// Source is the entity that caused the explosion, if known.
 	Source world.Entity
+	// ResistanceOverride, if non-nil, is called for every position a ray of the explosion passes through. If it
+	// returns true, the blast resistance returned replaces the resistance of whatever is at that position. Java
+	// Edition uses this for a respawn anchor next to water.
+	ResistanceOverride func(pos cube.Pos) (resistance float64, ok bool)
 
 	// Sound is the sound to play when the explosion is created. If set to nil, this will default to the sound of a
 	// regular explosion.
@@ -158,7 +162,10 @@ func (c ExplosionConfig) Explode(tx *world.Tx, src world.ExplosionSource) {
 			info, ok := blockCache[current]
 			if !ok {
 				currentBlock := tx.Block(current)
-				if l, ok := tx.Liquid(current); ok {
+				if r, ok := c.overrideResistance(current); ok {
+					info.resistance = r
+					info.flags = explosionBlockResists
+				} else if l, ok := tx.Liquid(current); ok {
 					info.resistance = l.BlastResistance()
 					info.flags = explosionBlockResists
 				} else if i, ok := currentBlock.(Breakable); ok {
@@ -244,6 +251,14 @@ func (c ExplosionConfig) Explode(tx *world.Tx, src world.ExplosionSource) {
 
 	tx.AddParticle(explosionPos, c.Particle)
 	tx.PlaySound(explosionPos, c.Sound)
+}
+
+// overrideResistance returns the blast resistance set for pos by ResistanceOverride, if any.
+func (c ExplosionConfig) overrideResistance(pos cube.Pos) (float64, bool) {
+	if c.ResistanceOverride == nil {
+		return 0, false
+	}
+	return c.ResistanceOverride(pos)
 }
 
 // exposure returns the exposure of an explosion to an entity, used to calculate the impact of an explosion.

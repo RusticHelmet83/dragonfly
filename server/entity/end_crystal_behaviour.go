@@ -36,13 +36,15 @@ func (endCrystalBehaviour) Tick(e *Ent, tx *world.Tx) *Movement {
 	return nil
 }
 
-// Explode makes the End crystal explode itself when hit by another explosion,
-// causing a chain reaction.
-func (b endCrystalBehaviour) Explode(e *Ent, src world.ExplosionSource, impact float64) {
-	if impact <= 0 {
+// Explode removes the End crystal when another explosion reaches it, without exploding itself: like in Java
+// Edition (EndCrystal#hurtServer), a crystal that is destroyed by an explosion makes no explosion of its own, so
+// crystals don't set each other off. Every crystal within range is destroyed, whether the blast could reach it
+// through blocks or not, as the damage of an explosion is always dealt to the entities in range.
+func (b endCrystalBehaviour) Explode(e *Ent, _ world.ExplosionSource, _ float64) {
+	if _, ok := e.H().Entity(e.tx); !ok {
 		return
 	}
-	explodeEndCrystal(e, b.explosionSize, explosionSourceOwner(src))
+	_ = e.Close()
 }
 
 // Hurt makes the End crystal explode when damaged by any source, even by
@@ -75,7 +77,8 @@ func (b endCrystalBehaviour) BeamTarget() (cube.Pos, bool) {
 var EndCrystalExploded func(owner world.Entity)
 
 // explodeEndCrystal closes the End crystal and creates a non-incendiary
-// explosion at its base, if the crystal was not closed yet.
+// explosion at its base, if the crystal was not closed yet. Like in Java Edition, water doesn't dampen the
+// explosion for the entities it reaches.
 func explodeEndCrystal(e *Ent, explosionSize float64, owner world.Entity) {
 	if _, ok := e.H().Entity(e.tx); !ok {
 		return
@@ -84,9 +87,7 @@ func explodeEndCrystal(e *Ent, explosionSize float64, owner world.Entity) {
 	if EndCrystalExploded != nil {
 		EndCrystalExploded(owner)
 	}
-	block.ExplosionConfig{
-		SuppressUnderwaterImpact: true,
-	}.Explode(e.tx, world.EntityExplosionSource{
+	block.ExplosionConfig{}.Explode(e.tx, world.EntityExplosionSource{
 		Entity:        e,
 		ExplosionSize: explosionSize,
 		Owner:         owner,

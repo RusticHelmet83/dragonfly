@@ -17,6 +17,7 @@ func NewSnowball(opts world.EntitySpawnOpts, owner world.Entity) *world.EntityHa
 var snowballConf = ProjectileBehaviourConfig{
 	Gravity:       0.03,
 	Drag:          0.01,
+	WaterDrag:     0.2,
 	Particle:      particle.SnowballPoof{},
 	ParticleCount: 6,
 }

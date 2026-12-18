@@ -19,6 +19,7 @@ func NewEgg(opts world.EntitySpawnOpts, owner world.Entity) *world.EntityHandle 
 var eggConf = ProjectileBehaviourConfig{
 	Gravity:       0.03,
 	Drag:          0.01,
+	WaterDrag:     0.2,
 	Particle:      particle.EggSmash{},
 	ParticleCount: 6,
 }

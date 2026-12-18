@@ -26,10 +26,11 @@ func NewSplashPotion(opts world.EntitySpawnOpts, t potion.Potion, owner world.En
 }
 
 var splashPotionConf = ProjectileBehaviourConfig{
-	Gravity: 0.05,
-	Drag:    0.01,
-	Damage:  -1,
-	Sound:   sound.GlassBreak{},
+	Gravity:   0.05,
+	Drag:      0.01,
+	WaterDrag: 0.2,
+	Damage:    -1,
+	Sound:     sound.GlassBreak{},
 }
 
 // SplashPotionType is a world.EntityType implementation for SplashPotion.

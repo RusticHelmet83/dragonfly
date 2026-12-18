@@ -46,7 +46,7 @@ func (conf ItemBehaviourConfig) New() *ItemBehaviour {
 		conf.ExistenceDuration = time.Minute * 5
 	}
 
-	b := &ItemBehaviour{conf: conf, i: i, pickupDelay: conf.PickupDelay}
+	b := &ItemBehaviour{conf: conf, i: i, pickupDelay: conf.PickupDelay, health: 5}
 	b.passive = PassiveBehaviourConfig{
 		Gravity:           conf.Gravity,
 		Drag:              conf.Drag,
@@ -71,6 +71,8 @@ type ItemBehaviour struct {
 	i       item.Stack
 
 	pickupDelay time.Duration
+	// health is the health of the item entity. Like in Java Edition it is 5, and explosions lower it.
+	health int
 }
 
 // PortalTravelComputer returns the interdimensional travel state for the behaviour.
@@ -116,13 +118,25 @@ func (i *ItemBehaviour) Tick(e *Ent, tx *world.Tx) *Movement {
 	return i.passive.Tick(e, tx)
 }
 
-// Explode reacts to explosions. The item entity is destroyed, unless the item
-// type is blast proof.
-func (i *ItemBehaviour) Explode(e *Ent, _ world.ExplosionSource, impact float64) {
-	if impact > 0 {
-		if expl, ok := i.Item().Item().(interface{ BlastProof() bool }); ok && expl.BlastProof() {
-			return
-		}
+// Explode reacts to explosions like Java Edition: the item is pushed away from the explosion, from the point at
+// 85% of its height, with the power of the impact, and takes the damage of the explosion from its health of 5, so
+// only the items close to the blast are destroyed. Items that are blast proof take no damage.
+func (i *ItemBehaviour) Explode(e *Ent, src world.ExplosionSource, impact float64) {
+	if impact < 0 {
+		impact = 0
+	}
+	origin := e.Position()
+	origin[1] += e.H().Type().BBox(e).Height() * 0.85
+	if delta := origin.Sub(src.Position()); delta.LenSqr() > 0 {
+		e.data.Vel = e.data.Vel.Add(delta.Normalize().Mul(impact))
+	}
+	if expl, ok := i.Item().Item().(interface{ BlastProof() bool }); ok && expl.BlastProof() {
+		return
+	}
+	// The damage of ExplosionDamageCalculator#getEntityDamageAmount, which is also dealt to items.
+	damage := (impact*impact+impact)/2*7*src.Size()*2 + 1
+	i.health = int(float64(i.health) - damage)
+	if i.health <= 0 {
 		_ = e.Close()
 	}
 }

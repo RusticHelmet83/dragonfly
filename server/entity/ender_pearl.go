@@ -19,11 +19,12 @@ func NewEnderPearl(opts world.EntitySpawnOpts, owner world.Entity) *world.Entity
 }
 
 var enderPearlConf = ProjectileBehaviourConfig{
-	Gravity:  0.03,
-	Drag:     0.01,
-	Particle: particle.EndermanTeleport{},
-	Sound:    sound.Teleport{},
-	Hit:      enderPearlHit,
+	Gravity:   0.03,
+	Drag:      0.01,
+	WaterDrag: 0.2,
+	Particle:  particle.EndermanTeleport{},
+	Sound:     sound.Teleport{},
+	Hit:       enderPearlHit,
 	// Collidable lets the pearl and wind charges collide with each other.
 	Collidable: true,
 }
@@ -52,7 +53,13 @@ func teleport(e *Ent, tx *world.Tx, target trace.Result) {
 	owner, _ := behaviour.Owner().Entity(tx)
 	if user, ok := owner.(teleporter); ok {
 		tx.PlaySound(user.Position(), sound.Teleport{})
-		user.Teleport(target.Position())
+		// Like Java, the owner is teleported to where the pearl was at the start of the tick it hit something,
+		// so it doesn't end up inside the block that was hit.
+		dest := behaviour.PreviousPosition()
+		if dest == (mgl64.Vec3{}) {
+			dest = target.Position()
+		}
+		user.Teleport(dest)
 		user.Hurt(5, FallDamageSource{})
 	}
 }

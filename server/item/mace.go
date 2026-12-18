@@ -38,7 +38,7 @@ func (Mace) IsMace() bool {
 // DurabilityInfo ...
 func (Mace) DurabilityInfo() DurabilityInfo {
 	return DurabilityInfo{
-		MaxDurability:    501,
+		MaxDurability:    500,
 		BrokenItem:       simpleItem(Stack{}),
 		AttackDurability: 1,
 		BreakDurability:  1,
