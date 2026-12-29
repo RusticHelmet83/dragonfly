@@ -1374,7 +1374,7 @@ func (p *Player) StartSprinting() {
 	}
 	p.StopSneaking()
 	p.sprinting = true
-	p.java.sprintUsed = false
+	p.java.sprintUsed, p.java.rejectSlowed = false, false
 	p.SetSpeed(p.speed * 1.3)
 	p.updateState()
 }
@@ -2471,7 +2471,12 @@ func (p *Player) attackEntity(e world.Entity, jab bool) bool {
 			dmg -= dmg * effect.Weakness.Multiplier(weakness.Level())
 		}
 		if s, ok := i.Enchantment(enchantment.Sharpness); ok {
-			dmg += enchantment.Sharpness.Addend(s.Level())
+			// Java adds the enchantment after the critical multiplier.
+			if java {
+				enchantBonus = p.sharpnessBonus(s.Level())
+			} else {
+				dmg += p.sharpnessBonus(s.Level())
+			}
 		}
 	}
 	fallDistance := p.fallDistance
@@ -2537,6 +2542,9 @@ func (p *Player) attackEntity(e world.Entity, jab bool) bool {
 	}
 	if !result.Accepted() && !totemPopped {
 		meleeSound("nodamage")
+		if _, isPlayer := living.(*Player); isPlayer && sprintHit {
+			p.javaRejectedSlow()
+		}
 		if !jab {
 			return true
 		}
@@ -2912,7 +2920,7 @@ func (p *Player) spearChargeEntity(living entity.Living, spear item.Spear, damag
 		dmg := 1 + math.Floor(relativeSpeed*spear.ChargeMultiplier())
 		bonus := 0.0
 		if s, ok := p.spearEnchantment(enchantment.Sharpness); ok {
-			bonus = enchantment.Sharpness.Addend(s.Level())
+			bonus = p.sharpnessBonus(s.Level())
 		}
 		n, result := living.Hurt(dmg+bonus, entity.AttackDamageSource{Attacker: p})
 		accepted = result.Accepted()
@@ -3250,7 +3258,7 @@ func (p *Player) swapBaseDamage(weapon, held item.Stack) (dmg, enchantBonus floa
 		dmg -= 4 * float64(weakness.Level())
 	}
 	if s, ok := held.Enchantment(enchantment.Sharpness); ok {
-		enchantBonus = enchantment.Sharpness.Addend(s.Level())
+		enchantBonus = p.sharpnessBonus(s.Level())
 	}
 	return max(dmg, 0), enchantBonus
 }

@@ -48,8 +48,10 @@ type javaState struct {
 	stabHit bool
 
 	// sprintUsed is set by a sprint hit and cleared when the player starts sprinting again.
-	sprintUsed  bool
-	prevForward float64
+	sprintUsed bool
+	// rejectSlowed is set by the slowdown of a rejected sprint hit and cleared along with sprintUsed.
+	rejectSlowed bool
+	prevForward  float64
 
 	// lastRawDamage is the damage of the last hit before armour, like lastHurt in Java.
 	lastRawDamage float64
@@ -150,7 +152,7 @@ func (p *Player) JavaMotion() mgl64.Vec3 {
 // ArmSprintHit makes the next hit of a sprinting player a sprint hit again.
 func (p *Player) ArmSprintHit() {
 	if p.sprinting {
-		p.java.sprintUsed = false
+		p.java.sprintUsed, p.java.rejectSlowed = false, false
 	}
 }
 
@@ -247,6 +249,15 @@ func (p *Player) javaHitKnockback(target *Player, direct bool, power, lift, extr
 	target.applyKnockbackVelocity(v)
 }
 
+// sharpnessBonus returns the damage Sharpness of the level passed adds to a hit of the player: 0.5 per level plus 0.5
+// with JavaCombat, as in the sharpness enchantment of Java 26.3, and that of Bedrock otherwise.
+func (p *Player) sharpnessBonus(level int) float64 {
+	if javaCombat(p) {
+		return 0.5*float64(level) + 0.5
+	}
+	return enchantment.Sharpness.Addend(level)
+}
+
 // javaAttackerSlow scales the horizontal motion of an attacker by 0.6, which Java does whenever a hit gives extra
 // knockback (Player.causeExtraKnockback). The server velocity is always scaled. felt is set if the client of the
 // attacker does the same itself, which a Java client only does for a sprint hit: it knows nothing of the Knockback
@@ -254,9 +265,25 @@ func (p *Player) javaHitKnockback(target *Player, direct bool, power, lift, extr
 func (p *Player) javaAttackerSlow(felt bool) {
 	p.java.motion[0] *= 0.6
 	p.java.motion[2] *= 0.6
-	if !felt {
+	if felt {
+		p.javaClientSlow()
+	}
+}
+
+// javaRejectedSlow slows the attacker down for a sprint hit on a player that the server did not accept, for example
+// during the hit delay. A Java client does this itself before the server has answered, so the server velocity stays
+// as it is. It happens once until the sprint is pressed again: Java's attack cooldown keeps its client from doing it
+// on every click, and without a cooldown that would all but stop the attacker.
+func (p *Player) javaRejectedSlow() {
+	if p.java.rejectSlowed {
 		return
 	}
+	p.java.rejectSlowed = true
+	p.javaClientSlow()
+}
+
+// javaClientSlow scales the horizontal motion that the client of the player has by 0.6.
+func (p *Player) javaClientSlow() {
 	if p.session() == session.Nop {
 		p.data.Vel[0] *= 0.6
 		p.data.Vel[2] *= 0.6
@@ -319,8 +346,8 @@ func (p *Player) sweep(target world.Entity, held item.Stack) bool {
 		direct := !insideImmunity(other)
 		damage := sweepDamage
 		if e, ok := held.Enchantment(enchantment.Sharpness); ok {
-			// Java's Sharpness (0.5 per level plus 0.5) applies to the sweep (Player.doSweepAttack).
-			damage += 0.5*float64(e.Level()) + 0.5
+			// Sharpness applies to the sweep too (Player.doSweepAttack).
+			damage += p.sharpnessBonus(e.Level())
 		}
 		if _, result := l.Hurt(damage, entity.AttackDamageSource{Attacker: p}); !result.Accepted() {
 			continue
