@@ -343,7 +343,11 @@ func allFire() (b []world.Block) {
 }
 
 // FireDamageSource is used for damage caused by being in fire.
-type FireDamageSource struct{}
+type FireDamageSource struct {
+	// Burning is set for the damage of an entity that is on fire, rather than touching fire. Armour does not
+	// reduce it for players with the rules of Java Edition.
+	Burning bool
+}
 
 func (FireDamageSource) ReducedByResistance() bool { return true }
 func (FireDamageSource) ReducedByArmour() bool     { return true }

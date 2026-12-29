@@ -76,6 +76,9 @@ type javaState struct {
 	differenceHit     bool
 	differenceHitTick int64
 
+	// foodTimer is the tickTimer of Java's FoodData.
+	foodTimer int
+
 	// totemPops counts the totems that have popped.
 	totemPops int
 }

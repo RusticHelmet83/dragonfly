@@ -18,6 +18,9 @@ type (
 		// the victim's armour is lowered when the damage is reduced by armour. It
 		// is set by the Breach enchantment of the mace.
 		ArmourPenetration float64
+		// AdditivePenetration makes ArmourPenetration lower the damage reduction of the armour by that fraction of
+		// the damage, as Java Edition does, instead of by that share of the reduction.
+		AdditivePenetration bool
 	}
 
 	// VoidDamageSource is used for damage caused by an entity being in the
@@ -75,6 +78,10 @@ func (LightningDamageSource) Fire() bool                { return false }
 func (LightningDamageSource) IgnoreTotem() bool         { return false }
 func (a AttackDamageSource) ArmourPenetrationFraction() float64 {
 	return a.ArmourPenetration
+}
+
+func (a AttackDamageSource) ArmourPenetrationAdditive() bool {
+	return a.AdditivePenetration
 }
 
 func (AttackDamageSource) ReducedByArmour() bool          { return true }

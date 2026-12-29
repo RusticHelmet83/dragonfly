@@ -829,6 +829,11 @@ func (p *Player) Hurt(dmg float64, src world.DamageSource) (float64, world.HurtR
 
 	immune := time.Now().Before(p.immuneUntil)
 	java := javaCombat(p)
+	// armourDamage is the damage before armour that the armour of a Java player wears down by.
+	armourDamage := dmg
+	if java && immune {
+		armourDamage = dmg - p.java.lastRawDamage
+	}
 	if immune {
 		if java {
 			// Java compares the damage before armour and applies the armour to the difference.
@@ -889,6 +894,11 @@ func (p *Player) Hurt(dmg float64, src world.DamageSource) (float64, world.HurtR
 		}
 	}
 
+	if java {
+		// Java wears down armour and exhausts before it looks for a totem.
+		p.javaHurtCost(armourDamage, damageLeft, src)
+	}
+
 	if p.Health()-damageLeft <= mgl64.Epsilon && !src.IgnoreTotem() {
 		hand, offHand := p.HeldItems()
 		// Java looks at the main hand first.
@@ -912,8 +922,10 @@ func (p *Player) Hurt(dmg float64, src world.DamageSource) (float64, world.HurtR
 	p.addHealth(-damageLeft)
 
 	if src.ReducedByArmour() {
-		p.Exhaust(0.1)
-		p.Armour().Damage(dmg, p.damageItem)
+		if !java {
+			p.Exhaust(0.1)
+			p.Armour().Damage(dmg, p.damageItem)
+		}
 
 		var origin world.Entity
 		if s, ok := src.(entity.AttackDamageSource); ok {
@@ -974,6 +986,9 @@ func (p *Player) applyTotemEffects() {
 // The damage returned will be at the least 0.
 func (p *Player) FinalDamageFrom(dmg float64, src world.DamageSource) float64 {
 	dmg = max(dmg, 0)
+	if javaCombat(p) {
+		src = javaDamageSource(src)
+	}
 
 	dmg -= p.Armour().DamageReduction(dmg, src)
 	if res, ok := p.Effect(effect.Resistance); ok {
@@ -2583,6 +2598,7 @@ func (p *Player) attackEntity(e world.Entity, jab bool) bool {
 	src := entity.AttackDamageSource{Attacker: p}
 	if b, ok := i.Enchantment(enchantment.Breach); ok && isMace {
 		src.ArmourPenetration = enchantment.Breach.ArmourPenetration(b.Level())
+		src.AdditivePenetration = java
 	}
 	stunSlam := false
 	if swapped && smash && isMace {
@@ -4041,7 +4057,11 @@ func (p *Player) Move(deltaPos mgl64.Vec3, deltaYaw, deltaPitch float64) {
 	p.onGround = p.checkOnGround(deltaPos)
 	p.updateFallState(deltaPos.Y())
 
-	if p.Swimming() {
+	if javaCombat(p) {
+		if points := p.javaMoveExhaustion(deltaPos); points > 0 {
+			p.Exhaust(points)
+		}
+	} else if p.Swimming() {
 		p.Exhaust(0.01 * horizontalVel.Len())
 	} else if p.Sprinting() {
 		p.Exhaust(0.1 * horizontalVel.Len())
@@ -4472,7 +4492,7 @@ func (p *Player) Tick(tx *world.Tx, current int64) {
 			p.Extinguish()
 		}
 		if p.OnFireDuration()%time.Second == 0 {
-			p.Hurt(1, block.FireDamageSource{})
+			p.Hurt(1, block.FireDamageSource{Burning: true})
 		}
 	}
 
@@ -4623,6 +4643,11 @@ func (p *Player) tickAirSupply() {
 // tickFood ticks food related functionality, such as the depletion of the food bar and regeneration if it
 // is full enough.
 func (p *Player) tickFood() {
+	// On peaceful Java regenerates like Bedrock does.
+	if javaCombat(p) && !p.tx.World().Difficulty().FoodRegenerates() {
+		p.tickJavaFood()
+		return
+	}
 	if p.hunger.foodTick%10 == 0 && (p.hunger.canQuicklyRegenerate() || p.tx.World().Difficulty().FoodRegenerates()) {
 		if p.tx.World().Difficulty().FoodRegenerates() {
 			p.AddFood(1)

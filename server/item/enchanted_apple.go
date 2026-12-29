@@ -23,7 +23,11 @@ func (EnchantedApple) ConsumeDuration() time.Duration {
 func (EnchantedApple) Consume(_ *world.Tx, c Consumer) Stack {
 	c.Saturate(4, 9.6)
 	c.AddEffect(effect.New(effect.Absorption, 4, 2*time.Minute))
-	c.AddEffect(effect.New(effect.Regeneration, 2, 30*time.Second))
+	regeneration := 30 * time.Second
+	if j, ok := c.(interface{ JavaRules() bool }); ok && j.JavaRules() {
+		regeneration = 20 * time.Second
+	}
+	c.AddEffect(effect.New(effect.Regeneration, 2, regeneration))
 	c.AddEffect(effect.New(effect.FireResistance, 1, 5*time.Minute))
 	c.AddEffect(effect.New(effect.Resistance, 1, 5*time.Minute))
 	return Stack{}
