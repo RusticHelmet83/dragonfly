@@ -145,6 +145,7 @@ func TestWTap(t *testing.T) {
 			return
 		}
 		again := func() mgl64.Vec3 {
+			recharge(a)
 			b.immuneUntil, b.data.Vel = time.Time{}, mgl64.Vec3{}
 			a.AttackEntity(b)
 			return b.data.Vel
@@ -203,6 +204,7 @@ func TestDifferenceHitGetsOnlyExtraKnockback(t *testing.T) {
 		near(t, "plain", b.data.Vel, mgl64.Vec3{})
 		b.Hurt(0.1, entity.AttackDamageSource{})
 		b.java.lastRawDamage = 0
+		recharge(a)
 		a.StartSprinting()
 		a.AttackEntity(b)
 		// Harness "stab_extra_only" with a power of 0.5: half of -0.0784 plus 0.5 is capped at 0.4.

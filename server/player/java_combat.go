@@ -25,7 +25,9 @@ import (
 //   - A sprint hit uses up the sprint until the player starts it again (the W-tap of Java).
 //   - A hit with extra knockback slows the attacker down like Player.causeExtraKnockback of Java.
 //   - A hit inside the immunity window deals only the difference to the stronger damage and does not restart it.
-//   - Attacking causes no cooldown of any kind, swords sweep, and spear jabs and charges knock back like in Java.
+//   - Attacks have the cooldown of Java (AttackCharge): damage scales with it, and critical hits, sprint knockback
+//     and sweeps need it above 90%. Weapon damage, attack speed, Strength and Weakness are those of Java.
+//   - Swords sweep, and spear jabs and charges knock back like in Java.
 var JavaCombat func(p *Player) bool
 
 const (
@@ -46,6 +48,20 @@ type javaState struct {
 
 	// stabHit is set when a spear jab hits something.
 	stabHit bool
+
+	// charging is set once the attack charge has been started over, at the player tick chargeStart.
+	charging    bool
+	chargeStart int64
+	// mainItem is the name of the item held at the last tick.
+	mainItem string
+	// swapTicker and swapDelay are the charge at the last slot switch, for attribute swaps. swapDelay is 0 if a swing
+	// has been made since.
+	swapTicker int64
+	swapDelay  float32
+	// reachCharge is set for the attack of a reach swap.
+	reachCharge bool
+	// jab is the swing of the spear jab being made, which all of its targets share.
+	jab javaSwing
 
 	// sprintUsed is set by a sprint hit and cleared when the player starts sprinting again.
 	sprintUsed bool
@@ -272,8 +288,8 @@ func (p *Player) javaAttackerSlow(felt bool) {
 
 // javaRejectedSlow slows the attacker down for a sprint hit on a player that the server did not accept, for example
 // during the hit delay. A Java client does this itself before the server has answered, so the server velocity stays
-// as it is. It happens once until the sprint is pressed again: Java's attack cooldown keeps its client from doing it
-// on every click, and without a cooldown that would all but stop the attacker.
+// as it is. It happens once until the sprint is pressed again: a sprint hit needs a charged attack, but a Bedrock
+// client can keep clicking, and slowing it for each charged hit that is rejected would slow it more than Java does.
 func (p *Player) javaRejectedSlow() {
 	if p.java.rejectSlowed {
 		return
@@ -322,8 +338,8 @@ func (p *Player) javaCritical() bool {
 }
 
 // sweep is the sweep attack of a Java sword (Player.doSweepAttack) around target: it is done by a plain hit of a
-// player standing on the ground that moves slowly.
-func (p *Player) sweep(target world.Entity, held item.Stack) bool {
+// player standing on the ground that moves slowly. charge is that of the hit, which scales the damage.
+func (p *Player) sweep(target world.Entity, held item.Stack, charge float32) bool {
 	if _, ok := held.Item().(item.Sword); !ok || !p.standing() {
 		return false
 	}
@@ -349,6 +365,7 @@ func (p *Player) sweep(target world.Entity, held item.Stack) bool {
 			// Sharpness applies to the sweep too (Player.doSweepAttack).
 			damage += p.sharpnessBonus(e.Level())
 		}
+		damage *= float64(charge)
 		if _, result := l.Hurt(damage, entity.AttackDamageSource{Attacker: p}); !result.Accepted() {
 			continue
 		}
@@ -358,5 +375,6 @@ func (p *Player) sweep(target world.Entity, held item.Stack) bool {
 			l.KnockBack(p.Position(), javaKnockback, javaKnockback)
 		}
 	}
+	p.javaSweepParticle()
 	return true
 }

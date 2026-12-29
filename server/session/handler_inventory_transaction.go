@@ -146,6 +146,10 @@ func (h *InventoryTransactionHandler) handleNormalTransaction(pk *packet.Invento
 	}
 
 	n := c.Drop(res)
+	// Dropping the held item with the drop key starts the attack charge of Java over.
+	if r, ok := c.(interface{ ResetAttackCharge() }); ok && n > 0 && slot == int(*s.heldSlot) {
+		r.ResetAttackCharge()
+	}
 	_ = s.inv.SetItem(slot, actual.Grow(-n))
 	if s.heldItemSlot(s.inv, slot) {
 		s.updateHeldItemState(tx)

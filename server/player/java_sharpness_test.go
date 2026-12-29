@@ -13,14 +13,15 @@ import (
 // it after the critical multiplier of 1.5 (Player.attack), Bedrock before.
 func TestJavaSharpness(t *testing.T) {
 	sword := item.NewStack(item.Sword{Tier: item.ToolTierDiamond}, 1).WithEnchantments(item.NewEnchantment(enchantment.Sharpness, 5))
+	// A Java diamond sword does 7 (Items.java), one less than the stack.
 	base := sword.AttackDamage()
 	for _, c := range []struct {
 		name       string
 		java, crit bool
 		want       float64
 	}{
-		{"java", true, false, base + 3},
-		{"java critical", true, true, base*1.5 + 3},
+		{"java", true, false, base - 1 + 3},
+		{"java critical", true, true, (base-1)*1.5 + 3},
 		{"bedrock", false, false, base + 6.25},
 		{"bedrock critical", false, true, (base + 6.25) * 1.5},
 	} {

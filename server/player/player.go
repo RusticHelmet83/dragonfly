@@ -1874,6 +1874,10 @@ func (p *Player) SetHeldSlot(to int) error {
 	}
 	p.tryLungeSwap(from)
 	p.armReachSwap()
+	if javaCombat(p) {
+		// The charge of the old item, for an attribute swap.
+		p.java.swapTicker, p.java.swapDelay = p.attackTicker(), p.attackDelay()
+	}
 	*p.heldSlot = uint32(to)
 	p.usingItem = false
 	shieldChanged := p.updateHeldItemState()
@@ -2081,6 +2085,10 @@ func (p *Player) UseItem() {
 			return
 		}
 		p.applyProjectileCooldown(it)
+		// Uses that swing start the attack charge over. A goat horn does not swing in Java.
+		if _, horn := it.(item.GoatHorn); !horn {
+			p.ResetAttackCharge()
+		}
 		// We only swing the player's arm if the item held actually does something. If it doesn't, there is no
 		// reason to swing the arm.
 		p.SwingArm()
@@ -2255,6 +2263,7 @@ func (p *Player) UseItemOnBlock(pos cube.Pos, face cube.Face, clickPos mgl64.Vec
 			// The block was activated: Blocks such as doors must always have precedence over the item being
 			// used.
 			if useCtx := p.useContext(); act.Activate(pos, face, p.tx, p, useCtx) {
+				p.ResetAttackCharge()
 				p.SwingArm()
 				p.SetHeldItems(p.subtractItem(p.damageItem(i, useCtx.Damage), useCtx.CountSub), left)
 				p.addNewItem(useCtx)
@@ -2272,6 +2281,7 @@ func (p *Player) UseItemOnBlock(pos cube.Pos, face cube.Face, clickPos mgl64.Vec
 		if !ib.UseOnBlock(pos, face, clickPos, p.tx, p, useCtx) {
 			return
 		}
+		p.ResetAttackCharge()
 		p.SwingArm()
 		p.SetHeldItems(p.subtractItem(p.damageItem(i, useCtx.Damage), useCtx.CountSub), left)
 		p.addNewItem(useCtx)
@@ -2288,7 +2298,11 @@ func (p *Player) UseItemOnBlock(pos cube.Pos, face cube.Face, clickPos mgl64.Vec
 		if deriver, ok := ib.(world.StateDeriver); ok {
 			ib = deriver.DeriveState(replacedPos, p.tx)
 		}
-		if !p.placeBlock(replacedPos, ib, false) || p.GameMode().CreativeInventory() {
+		if !p.placeBlock(replacedPos, ib, false) {
+			return
+		}
+		p.ResetAttackCharge()
+		if p.GameMode().CreativeInventory() {
 			return
 		}
 		p.SetHeldItems(p.subtractItem(i, 1), left)
@@ -2315,6 +2329,7 @@ func (p *Player) UseItemOnEntity(e world.Entity) bool {
 	if !usable.UseOnEntity(e, p.tx, p, useCtx) {
 		return true
 	}
+	p.ResetAttackCharge()
 	p.SwingArm()
 	p.SetHeldItems(p.subtractItem(p.damageItem(i, useCtx.Damage), useCtx.CountSub), left)
 	p.addNewItem(useCtx)
@@ -2334,6 +2349,8 @@ func (p *Player) AttackEntity(e world.Entity) bool {
 		}
 	}
 	if !p.canReach(e.Position()) {
+		// The client swung all the same.
+		p.ResetAttackCharge()
 		return false
 	}
 	// A mace hit shortly after switching away from a spear can reach as far as
@@ -2343,6 +2360,7 @@ func (p *Player) AttackEntity(e world.Entity) bool {
 		// Deal the hit with the mace alone: the base damage of the spear that was
 		// held a moment ago (see attributeSwapSource) must not weaken it.
 		p.swapFrom, p.swapAt = item.Stack{}, time.Time{}
+		p.java.reachCharge = javaCombat(p)
 	}
 	p.consumeReachSwap()
 	hit := p.attackEntity(e, false)
@@ -2357,13 +2375,21 @@ func (p *Player) AttackEntity(e world.Entity) bool {
 // once for the whole jab. Like in the Java Edition, a jab always knocks the target back, even if the hit itself
 // wasn't accepted, and damages the held item for every living entity hit.
 func (p *Player) attackEntity(e world.Entity, jab bool) bool {
+	reachCharge := p.java.reachCharge
+	p.java.reachCharge = false
 	living, isLiving := e.(entity.Living)
 	if isLiving && living.Dead() {
+		if !jab {
+			p.ResetAttackCharge()
+		}
 		return false
 	}
 	// Fake spectators (noclip/invisible players still in Survival mode) are
 	// combat-immune; treat them exactly like true spectators.
 	if fs, ok := e.(world.FakeSpectator); ok && fs.IsFakeSpectating() {
+		if !jab {
+			p.ResetAttackCharge()
+		}
 		return false
 	}
 
@@ -2378,17 +2404,29 @@ func (p *Player) attackEntity(e world.Entity, jab bool) bool {
 	_, isMace := i.Item().(item.Mace)
 	smash := isMace && isLiving && p.maceSmashing()
 	java := javaCombat(p)
+	// swing is taken before the charge starts over, charge is 1 outside Java combat.
+	var swing javaSwing
+	charge := float32(1)
+	if java {
+		if jab {
+			swing = p.java.jab
+		} else {
+			swing = p.javaSwing(reachCharge)
+		}
+		charge = swing.scale()
+	}
+	strong := charge > javaStrongCharge
 	// extra is the second knockback of a Java hit, for Knockback and for sprinting.
 	extra := 0.0
 	// sprintHit is captured before the hit uses the sprint up.
-	sprintHit := java && !jab && p.SprintHitReady()
+	sprintHit := java && !jab && strong && p.SprintHitReady()
 	if java {
-		critical = !jab && p.javaCritical()
+		critical = !jab && strong && isLiving && p.javaCritical()
 		force, height = javaKnockback, javaKnockback
 		if k, ok := i.Enchantment(enchantment.Knockback); ok {
 			extra += float64(k.Level()) * javaExtraKnockback
 		}
-		if p.SprintHitReady() {
+		if strong && p.SprintHitReady() {
 			extra += javaExtraKnockback
 		}
 	} else if k, ok := i.Enchantment(enchantment.Knockback); ok {
@@ -2398,7 +2436,12 @@ func (p *Player) attackEntity(e world.Entity, jab bool) bool {
 	}
 
 	ctx := NewEventContext(p.tx, p)
-	if p.Handler().HandleAttackEntity(ctx, e, &force, &height, &critical); ctx.Cancelled() {
+	p.Handler().HandleAttackEntity(ctx, e, &force, &height, &critical)
+	if !jab {
+		// All targets of a jab share the charge, so attackWithSpear starts it over.
+		p.ResetAttackCharge()
+	}
+	if ctx.Cancelled() {
 		return false
 	}
 	if !jab {
@@ -2406,6 +2449,16 @@ func (p *Player) attackEntity(e world.Entity, jab bool) bool {
 	}
 	if !java {
 		p.delayShieldAfterAttack()
+	}
+	// Java does nothing for an attack that Weakness leaves without any damage (Player.attack). Projectiles are
+	// still deflected.
+	harmless := false
+	if java && !jab {
+		_, sharp := i.Enchantment(enchantment.Sharpness)
+		harmless = p.javaBaseDamage(swing.base) <= 0 && (!sharp || charge <= 0)
+		if harmless && isLiving {
+			return true
+		}
 	}
 	if sprintHit {
 		// Java plays this before the damage, so it is heard even if the hit is then rejected.
@@ -2430,18 +2483,43 @@ func (p *Player) attackEntity(e world.Entity, jab bool) bool {
 		if !entity.DamageableEntity(e) {
 			return false
 		}
+		if harmless {
+			return true
+		}
 		i, left := p.HeldItems()
-		if durable, ok := i.Item().(item.Durable); ok && !jab {
+		// Java only takes durability for hits on living entities.
+		if durable, ok := i.Item().(item.Durable); ok && !jab && !java {
 			p.SetHeldItems(p.damageItem(i, durable.DurabilityInfo().AttackDurability), left)
 		}
-		_, vulnerable, _ := entity.HurtEntity(e, i.AttackDamage(), entity.AttackDamageSource{Attacker: p})
+		var damage, enchanted float64
+		if java {
+			damage = p.javaBaseDamage(swing.base)
+			magic := 0.0
+			if s, ok := i.Enchantment(enchantment.Sharpness); ok {
+				magic = p.sharpnessBonus(s.Level())
+			}
+			if !jab || !p.usingItem {
+				damage, magic = damage*javaDamageFactor(charge), magic*float64(charge)
+			}
+			damage, enchanted = damage+magic, magic
+		} else {
+			damage = i.AttackDamage()
+		}
+		_, vulnerable, _ := entity.HurtEntity(e, damage, entity.AttackDamageSource{Attacker: p})
 		if vulnerable {
+			if enchanted > 0 {
+				p.enchantedHitParticles(e)
+			}
 			// Java's client slows down for a sprint hit on an end crystal too.
 			if java && (jab || extra > 0) {
 				p.javaAttackerSlow(sprintHit)
 			}
 			p.Exhaust(0.1)
-			meleeSound("strong")
+			if strong {
+				meleeSound("strong")
+			} else {
+				meleeSound("weak")
+			}
 			p.java.stabHit = true
 		} else {
 			meleeSound("nodamage")
@@ -2455,12 +2533,27 @@ func (p *Player) attackEntity(e world.Entity, jab bool) bool {
 	// mace).
 	base := i
 	swapped := false
-	if prev, ok := p.attributeSwapSource(); ok {
+	if java {
+		if swing.swapped {
+			base, swapped = swing.base, true
+		}
+	} else if prev, ok := p.attributeSwapSource(); ok {
 		base = prev
 		swapped = true
 	}
 	var dmg, enchantBonus float64
-	if swapped {
+	if java {
+		dmg = p.javaBaseDamage(base)
+		// Java adds the enchantment after the critical multiplier.
+		if s, ok := i.Enchantment(enchantment.Sharpness); ok {
+			enchantBonus = p.sharpnessBonus(s.Level())
+		}
+		// The charge scales the attribute and the enchantment, not the mace smash. A jab made while the spear is
+		// charging is not scaled (Player.stabAttack).
+		if !jab || !p.usingItem {
+			dmg, enchantBonus = dmg*javaDamageFactor(charge), enchantBonus*float64(charge)
+		}
+	} else if swapped {
 		dmg, enchantBonus = p.swapBaseDamage(base, i)
 	} else {
 		dmg = base.AttackDamage()
@@ -2471,12 +2564,7 @@ func (p *Player) attackEntity(e world.Entity, jab bool) bool {
 			dmg -= dmg * effect.Weakness.Multiplier(weakness.Level())
 		}
 		if s, ok := i.Enchantment(enchantment.Sharpness); ok {
-			// Java adds the enchantment after the critical multiplier.
-			if java {
-				enchantBonus = p.sharpnessBonus(s.Level())
-			} else {
-				dmg += p.sharpnessBonus(s.Level())
-			}
+			dmg += p.sharpnessBonus(s.Level())
 		}
 	}
 	fallDistance := p.fallDistance
@@ -2516,6 +2604,7 @@ func (p *Player) attackEntity(e world.Entity, jab bool) bool {
 	if t, ok := living.(*Player); ok {
 		popsBefore = t.java.totemPops
 	}
+	healthBefore := living.Health()
 	n, result := living.Hurt(dmg, src)
 	// A totem of undying that pops absorbs the hit, which makes Hurt report the
 	// entity as not accepting the hit. The attack itself still landed though, so a
@@ -2527,7 +2616,8 @@ func (p *Player) attackEntity(e world.Entity, jab bool) bool {
 	}
 	i, left := p.HeldItems()
 
-	if durable, ok := i.Item().(item.Durable); ok {
+	// Java takes no durability for a melee hit that was not accepted, but does for every entity in a jab.
+	if durable, ok := i.Item().(item.Durable); ok && (!java || jab || result.Accepted() || totemPopped) {
 		p.SetHeldItems(p.damageItem(i, durable.DurabilityInfo().AttackDurability), left)
 	}
 
@@ -2571,9 +2661,14 @@ func (p *Player) attackEntity(e world.Entity, jab bool) bool {
 		p.tx.PlaySound(living.Position(), sound.MaceSmash{Ground: onGround})
 	}
 	if critical {
-		for _, v := range p.tx.Viewers(living.Position()) {
-			v.ViewEntityAction(living, entity.CriticalHitAction{})
-		}
+		p.critParticles(living)
+	}
+	// A jab shows the enchantment even if it only pushed the target (Player.stabAttack).
+	if java && enchantBonus > 0 && (jab || result.Accepted() || totemPopped) {
+		p.enchantedHitParticles(living)
+	}
+	if result.Accepted() || totemPopped {
+		p.javaDamageParticles(living, healthBefore)
 	}
 
 	p.Exhaust(0.1)
@@ -2598,14 +2693,16 @@ func (p *Player) attackEntity(e world.Entity, jab bool) bool {
 	}
 	if result.Accepted() || totemPopped {
 		// Like in Java, only a sprint hit and a critical hit keep a sword from sweeping.
-		swept := java && !jab && !critical && !sprintHit && p.sweep(e, i)
+		swept := java && !jab && strong && !critical && !sprintHit && p.sweep(e, i, charge)
 		switch {
 		case critical:
 			meleeSound("crit")
 		case swept:
 			meleeSound("sweep")
-		default:
+		case strong:
 			meleeSound("strong")
+		default:
+			meleeSound("weak")
 		}
 	}
 
@@ -2658,6 +2755,13 @@ func (p *Player) attackWithSpear() bool {
 	if !ok || (!java && p.HasCooldown(held.Item())) || p.Dead() || !p.GameMode().AllowsInteraction() {
 		return false
 	}
+	if java {
+		// The jab cooldown of Java is the attack charge (MINIMUM_ATTACK_CHARGE of 1).
+		p.java.jab = p.javaSwing(false)
+		if float32(p.java.jab.ticker+javaJabTolerance)/p.java.jab.delay < 1 {
+			return false
+		}
+	}
 	p.SwingArm()
 	if !java {
 		p.SetCooldown(held.Item(), spear.Cooldown())
@@ -2672,6 +2776,7 @@ func (p *Player) attackWithSpear() bool {
 		}
 		p.attackEntity(target.e, true)
 	}
+	p.ResetAttackCharge()
 	if p.java.stabHit {
 		p.javaSpearSound(spear, "hit")
 	}
@@ -2922,13 +3027,15 @@ func (p *Player) spearChargeEntity(living entity.Living, spear item.Spear, damag
 		if s, ok := p.spearEnchantment(enchantment.Sharpness); ok {
 			bonus = p.sharpnessBonus(s.Level())
 		}
+		healthBefore := living.Health()
 		n, result := living.Hurt(dmg+bonus, entity.AttackDamageSource{Attacker: p})
 		accepted = result.Accepted()
+		if accepted {
+			p.javaDamageParticles(living, healthBefore)
+		}
 		p.tx.PlaySound(entity.EyePosition(living), sound.Attack{Damage: !mgl64.FloatEqual(n, 0)})
-		if accepted && bonus > 0 {
-			for _, viewer := range p.tx.Viewers(living.Position()) {
-				viewer.ViewEntityAction(living, entity.EnchantedHitAction{})
-			}
+		if (accepted || java && knockback) && bonus > 0 {
+			p.enchantedHitParticles(living)
 		}
 		// Fire Aspect bypasses shields in Bedrock Edition.
 		if result.Accepted() || result.Blocked() {
@@ -3186,6 +3293,7 @@ func (p *Player) tryReachSwapAttack() bool {
 		// Deal the hit with the mace alone: the base damage of the spear that was
 		// held a moment ago (see attributeSwapSource) must not weaken it.
 		p.swapFrom, p.swapAt = item.Stack{}, time.Time{}
+		p.java.reachCharge = javaCombat(p)
 		if !p.attackEntity(t.e, false) {
 			return false
 		}
@@ -3276,8 +3384,14 @@ var AllowMaceWhileGliding = false
 // taken from if the attack happening now is an attribute swap. The swap is
 // consumed, so it applies to a single attack only.
 func (p *Player) attributeSwapSource() (item.Stack, bool) {
-	prev, at := p.swapFrom, p.swapAt
+	prev, ok := p.peekAttributeSwap()
 	p.swapFrom, p.swapAt = item.Stack{}, time.Time{}
+	return prev, ok
+}
+
+// peekAttributeSwap is attributeSwapSource without consuming the swap.
+func (p *Player) peekAttributeSwap() (item.Stack, bool) {
+	prev, at := p.swapFrom, p.swapAt
 	if AttributeSwapEnabled == nil || prev.Empty() || time.Since(at) > AttributeSwapWindow {
 		return item.Stack{}, false
 	}
@@ -3440,6 +3554,12 @@ func (p *Player) smashEffects(target world.Entity, force, height, fallDistance f
 // player might be breaking before this method is called.
 func (p *Player) StartBreaking(pos cube.Pos, face cube.Face) {
 	p.AbortBreaking()
+	// A left click on a block swings in Java, whatever comes of it. That of a spear is a jab instead.
+	if held, _ := p.HeldItems(); javaCombat(p) {
+		if _, spear := held.Item().(item.Spear); !spear {
+			p.ResetAttackCharge()
+		}
+	}
 	if _, air := p.tx.Block(pos).(block.Air); air || !p.canReach(pos.Vec3Centre()) {
 		// The block was either out of range or air, so it can't be broken by the player.
 		return
@@ -3553,6 +3673,11 @@ func (p *Player) ContinueBreaking(face cube.Face) {
 	}
 	pos := p.breakingPos
 	b := p.tx.Block(pos)
+	// Java swings every tick while mining. It stops once the block is gone or out of reach, which a client doesn't
+	// always tell the server.
+	if _, air := b.(block.Air); !air && p.canReach(pos.Vec3Centre()) {
+		p.ResetAttackCharge()
+	}
 	p.tx.AddParticle(pos.Vec3(), particle.PunchBlock{Block: b, Face: face})
 
 	if p.breakCounter++; p.breakCounter%5 == 0 {
@@ -4307,6 +4432,7 @@ func (p *Player) Tick(tx *world.Tx, current int64) {
 	if p.Dead() {
 		return
 	}
+	p.tickAttackCharge()
 	if _, ok := p.tx.Liquid(cube.PosFromVec3(p.Position())); !ok {
 		p.StopSwimming()
 		if _, ok := p.Armour().Helmet().Item().(item.TurtleShell); ok {
@@ -4886,6 +5012,11 @@ func (p *Player) PunchAir() {
 	// arm and delays the shield itself.
 	if p.tryReachSwapAttack() {
 		return
+	}
+	// The left click of a Java player holding a spear is a jab, never a swing at nothing.
+	held, _ := p.HeldItems()
+	if _, spear := held.Item().(item.Spear); !spear {
+		p.ResetAttackCharge()
 	}
 	p.SwingArm()
 	p.delayShieldAfterAttack()
