@@ -3,6 +3,7 @@ package item
 import (
 	"github.com/df-mc/dragonfly/server/world"
 	"github.com/df-mc/dragonfly/server/world/sound"
+	"github.com/go-gl/mathgl/mgl64"
 )
 
 // Egg is an item that can be used to craft food items, or as a throwable entity to spawn chicks.
@@ -16,7 +17,8 @@ func (e Egg) MaxCount() int {
 // Use ...
 func (e Egg) Use(tx *world.Tx, user User, ctx *UseContext) bool {
 	create := tx.World().EntityRegistry().Config().Egg
-	opts := world.EntitySpawnOpts{Position: eyePosition(user), Velocity: user.Rotation().Vec3().Mul(throwSpeed(user, "minecraft:egg", 1.5))}
+	pos, dir := launch(user, "minecraft:egg", user.Rotation(), func() mgl64.Vec3 { return user.Rotation().Vec3() })
+	opts := world.EntitySpawnOpts{Position: pos, Velocity: dir.Mul(throwSpeed(user, "minecraft:egg", 1.5))}
 	tx.AddEntity(create(opts, user))
 	tx.PlaySound(user.Position(), sound.ItemThrow{})
 

@@ -63,6 +63,8 @@ var conf = world.EntityRegistryConfig{
 		}
 		conf.Critical = arrow.Critical
 		conf.PiercingLevel = arrow.PiercingLevel
+		conf.PunchLevel = arrow.PunchLevel
+		conf.NoInheritMotion = arrow.NoInheritMotion
 		modifyProjectile(&opts, &conf, arrow.Owner, "minecraft:arrow")
 		return opts.New(ArrowType, conf)
 	},

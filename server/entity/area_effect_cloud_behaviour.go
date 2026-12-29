@@ -30,6 +30,9 @@ type AreaEffectCloudBehaviourConfig struct {
 	// ReapplicationDelay specifies the delay with which the effects from the
 	// cloud can be re-applied to users.
 	ReapplicationDelay time.Duration
+	// Java applies the effects every 5 ticks instead of every 10, instant effects at half strength and lasting ones
+	// at a quarter of the duration of the potion, like Java's lingering potion clouds.
+	Java bool
 }
 
 func (conf AreaEffectCloudBehaviourConfig) Apply(data *world.EntityData) {
@@ -98,7 +101,11 @@ func (a *AreaEffectCloudBehaviour) Tick(e *Ent, tx *world.Tx) *Movement {
 		}
 	}
 
-	if (e.Age()/(time.Second/20))%10 != 0 {
+	interval := time.Duration(10)
+	if a.conf.Java {
+		interval = 5
+	}
+	if (e.Age()/(time.Second/20))%interval != 0 {
 		// Area effect clouds only trigger updates every ten ticks.
 		return nil
 	}
@@ -144,6 +151,10 @@ func (a *AreaEffectCloudBehaviour) applyEffects(pos mgl64.Vec3, ent *Ent, entiti
 			for _, eff := range a.Effects() {
 				if lasting, ok := eff.Type().(effect.LastingType); ok {
 					l.AddEffect(effect.New(lasting, eff.Level(), eff.Duration()/4))
+					continue
+				}
+				if a.conf.Java {
+					l.AddEffect(effect.NewInstantWithPotency(eff.Type(), eff.Level(), 0.5))
 					continue
 				}
 				l.AddEffect(eff)

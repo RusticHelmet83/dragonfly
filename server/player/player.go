@@ -145,6 +145,8 @@ type playerData struct {
 	lastDamage  float64
 	immuneUntil time.Time
 
+	java javaState
+
 	deathPos       *mgl64.Vec3
 	deathDimension world.Dimension
 
@@ -824,9 +826,20 @@ func (p *Player) Hurt(dmg float64, src world.DamageSource) (float64, world.HurtR
 	damageLeft := totalDamage
 
 	immune := time.Now().Before(p.immuneUntil)
+	java := javaCombat(p)
 	if immune {
-		damageLeft -= p.lastDamage
+		if java {
+			// Java compares the damage before armour and applies the armour to the difference.
+			damageLeft = 0
+			if dmg > p.java.lastRawDamage {
+				damageLeft = p.FinalDamageFrom(dmg-p.java.lastRawDamage, src)
+			}
+		} else {
+			damageLeft -= p.lastDamage
+		}
 	}
+	// differenceHit is a stronger hit inside the immunity window of Java: it does not restart the window.
+	differenceHit := java && immune
 
 	immunity := time.Second / 2
 	damageBeforeHandler := damageLeft
@@ -843,10 +856,22 @@ func (p *Player) Hurt(dmg float64, src world.DamageSource) (float64, world.HurtR
 	// Handlers run first so damage they cancel or reduce to zero does not consume a shield.
 	if info, ok := shieldBlockInfo(src); ok {
 		if shieldShouldBlockDamage(dmg, damageBeforeHandler, damageLeft, info) && p.blockDamageWithShield(dmg, src, info) {
+			if java && !immune {
+				// A blocked hit starts the immunity window too, with no damage to compare against.
+				p.setAttackImmunity(immunity, 0)
+				p.java.lastRawDamage = 0
+			}
 			return 0, world.HurtBlocked
 		}
 	}
-	p.setAttackImmunity(immunity, totalDamage)
+	if differenceHit {
+		p.lastDamage = totalDamage
+		p.java.differenceHitTick = p.tx.CurrentTick()
+	} else {
+		p.setAttackImmunity(immunity, totalDamage)
+	}
+	p.java.differenceHit = differenceHit
+	p.java.lastRawDamage = dmg
 
 	if a := p.Absorption(); a > 0 {
 		remaining := a - damageLeft
@@ -859,16 +884,17 @@ func (p *Player) Hurt(dmg float64, src world.DamageSource) (float64, world.HurtR
 
 	if p.Health()-damageLeft <= mgl64.Epsilon && !src.IgnoreTotem() {
 		hand, offHand := p.HeldItems()
-		if _, ok := offHand.Item().(item.Totem); ok {
+		// Java looks at the main hand first.
+		if _, ok := hand.Item().(item.Totem); ok {
 			p.applyTotemEffects()
-			p.SetHeldItems(hand, offHand.Grow(-1))
+			p.SetHeldItems(hand.Grow(-1), offHand)
 			if TotemPopped != nil {
 				TotemPopped(p, src)
 			}
 			return 0, world.HurtIgnored
-		} else if _, ok := hand.Item().(item.Totem); ok {
+		} else if _, ok := offHand.Item().(item.Totem); ok {
 			p.applyTotemEffects()
-			p.SetHeldItems(hand.Grow(-1), offHand)
+			p.SetHeldItems(hand, offHand.Grow(-1))
 			if TotemPopped != nil {
 				TotemPopped(p, src)
 			}
@@ -896,8 +922,10 @@ func (p *Player) Hurt(dmg float64, src world.DamageSource) (float64, world.HurtR
 	}
 
 	pos := p.Position()
-	for _, viewer := range p.viewers() {
-		viewer.ViewEntityAction(p, entity.HurtAction{})
+	if !differenceHit {
+		for _, viewer := range p.viewers() {
+			viewer.ViewEntityAction(p, entity.HurtAction{})
+		}
 	}
 	if src.Fire() {
 		p.tx.PlaySound(pos, sound.Burning{})
@@ -915,9 +943,13 @@ func (p *Player) Hurt(dmg float64, src world.DamageSource) (float64, world.HurtR
 
 // applyTotemEffects is an unexported function that is used to handle totem effects.
 func (p *Player) applyTotemEffects() {
-	p.addHealth(2 - p.Health())
+	// Java (DeathProtection) leaves 1 health point and clears every effect before adding its own.
+	p.addHealth(1 - p.Health())
+	for _, e := range p.Effects() {
+		p.RemoveEffect(e.Type())
+	}
 
-	p.AddEffect(effect.New(effect.Regeneration, 2, time.Second*40))
+	p.AddEffect(effect.New(effect.Regeneration, 2, time.Second*45))
 	p.AddEffect(effect.New(effect.FireResistance, 1, time.Second*40))
 	p.AddEffect(effect.New(effect.Absorption, 2, time.Second*5))
 
@@ -948,6 +980,8 @@ func (p *Player) Explode(src world.ExplosionSource, impact float64) {
 		return
 	}
 	explosionPos := src.Position()
+	// An explosion other than that of a wind charge ends the fall damage grace of a burst right away.
+	p.ClearFallGrace()
 	// Java Edition (ExplosionDamageCalculator#getEntityDamageAmount) doesn't round the damage down.
 	p.Hurt((impact*impact+impact)*3.5*src.Size()*2+1, entity.ExplosionDamageSource{Source: src})
 	if !p.GameMode().AllowsTakingDamage() && p.Flying() {
@@ -982,6 +1016,9 @@ func (p *Player) Absorption() float64 {
 // direction which the entity should be knocked back in.
 func (p *Player) KnockBack(src mgl64.Vec3, force, height float64) {
 	if p.Dead() || !p.GameMode().AllowsTakingDamage() {
+		return
+	}
+	if p.java.differenceHit && p.tx != nil && p.tx.CurrentTick() == p.java.differenceHitTick {
 		return
 	}
 	p.knockBack(src, force, height)
@@ -1321,6 +1358,7 @@ func (p *Player) StartSprinting() {
 	}
 	p.StopSneaking()
 	p.sprinting = true
+	p.java.sprintUsed = false
 	p.SetSpeed(p.speed * 1.3)
 	p.updateState()
 }
@@ -1993,6 +2031,9 @@ func (p *Player) UseItem() {
 			p.startOffHandShieldBlockingInput()
 			return
 		}
+		if s, ok := it.(item.Spear); ok && !p.usingItem {
+			p.javaSpearSound(s, "use")
+		}
 		p.usingSince, p.usingItem = time.Now(), true
 		p.updateState()
 	}
@@ -2320,7 +2361,21 @@ func (p *Player) attackEntity(e world.Entity, jab bool) bool {
 	i, _ := p.HeldItems()
 	_, isMace := i.Item().(item.Mace)
 	smash := isMace && isLiving && p.maceSmashing()
-	if k, ok := i.Enchantment(enchantment.Knockback); ok {
+	java := javaCombat(p)
+	// extra is the second knockback of a Java hit, for Knockback and for sprinting.
+	extra := 0.0
+	// sprintHit is captured before the hit uses the sprint up.
+	sprintHit := java && !jab && p.SprintHitReady()
+	if java {
+		critical = !jab && p.javaCritical()
+		force, height = javaKnockback, javaKnockback
+		if k, ok := i.Enchantment(enchantment.Knockback); ok {
+			extra += float64(k.Level()) * javaExtraKnockback
+		}
+		if p.SprintHitReady() {
+			extra += javaExtraKnockback
+		}
+	} else if k, ok := i.Enchantment(enchantment.Knockback); ok {
 		inc := enchantment.Knockback.Force(k.Level())
 		force += inc
 		height += inc
@@ -2333,13 +2388,27 @@ func (p *Player) attackEntity(e world.Entity, jab bool) bool {
 	if !jab {
 		p.SwingArm()
 	}
-	p.delayShieldAfterAttack()
+	if !java {
+		p.delayShieldAfterAttack()
+	}
+	if sprintHit {
+		// Java plays this before the damage, so it is heard even if the hit is then rejected.
+		p.javaSound("entity.player.attack.knockback")
+	}
+	// meleeSound plays a sound of a swing. Spear jabs have their own, see attackWithSpear.
+	meleeSound := func(name string) {
+		if !jab {
+			p.javaSound("entity.player.attack." + name)
+		}
+	}
 
 	if !isLiving {
 		// Hitting a deflectable projectile, such as a wind charge, knocks it back in
 		// the direction the player is looking and makes the player its owner.
 		if entity.DeflectProjectile(e, p, p.Rotation().Vec3()) {
 			p.tx.PlaySound(e.Position(), sound.Attack{Damage: true})
+			meleeSound("nodamage")
+			p.java.stabHit = true
 			return true
 		}
 		if !entity.DamageableEntity(e) {
@@ -2352,6 +2421,10 @@ func (p *Player) attackEntity(e world.Entity, jab bool) bool {
 		_, vulnerable, _ := entity.HurtEntity(e, i.AttackDamage(), entity.AttackDamageSource{Attacker: p})
 		if vulnerable {
 			p.Exhaust(0.1)
+			meleeSound("strong")
+			p.java.stabHit = true
+		} else {
+			meleeSound("nodamage")
 		}
 		return true
 	}
@@ -2413,6 +2486,7 @@ func (p *Player) attackEntity(e world.Entity, jab bool) bool {
 		}
 	}
 	hadTotem := holdsTotem(living)
+	immuneBefore := insideImmunity(e)
 	n, result := living.Hurt(dmg, src)
 	// A totem of undying that pops absorbs the hit, which makes Hurt report the
 	// entity as not accepting the hit. The attack itself still landed though, so a
@@ -2433,8 +2507,13 @@ func (p *Player) attackEntity(e world.Entity, jab bool) bool {
 			}
 		}
 	}
-	if !result.Accepted() && !totemPopped && !jab {
-		return true
+	if !result.Accepted() && !totemPopped {
+		meleeSound("nodamage")
+		if !jab {
+			return true
+		}
+	} else {
+		p.java.stabHit = true
 	}
 	if stunSlam {
 		p.notifyAttributeSwap(AttributeSwapStunSlam)
@@ -2447,7 +2526,7 @@ func (p *Player) attackEntity(e world.Entity, jab bool) bool {
 			p.notifyAttributeSwap(AttributeSwapDensity)
 		}
 	}
-	if swapped && isMace && !smash {
+	if swapped && isMace && !smash && !java {
 		// A swapped-in mace hit makes the mace smash sound even without a smash.
 		onGround := true
 		if g, ok := e.(interface{ OnGround() bool }); ok {
@@ -2463,7 +2542,36 @@ func (p *Player) attackEntity(e world.Entity, jab bool) bool {
 
 	p.Exhaust(0.1)
 
-	living.KnockBack(p.Position(), force, height)
+	if t, ok := living.(*Player); ok && java {
+		// A jab that was not accepted pushes nobody. A hit inside the immunity window only gets the extra knockback.
+		if result.Accepted() || totemPopped {
+			direct := !immuneBefore
+			if jab {
+				// A stab is pushed away and then where the attacker looks, with no sprint or enchantment bonus.
+				p.javaHitKnockback(t, direct, force, height, javaKnockback)
+				p.java.sprintUsed = true
+			} else {
+				p.javaHitKnockback(t, direct, force, height, extra)
+				if extra > 0 {
+					p.java.sprintUsed = true
+				}
+			}
+		}
+	} else {
+		living.KnockBack(p.Position(), force, height)
+	}
+	if result.Accepted() || totemPopped {
+		// Like in Java, only a sprint hit and a critical hit keep a sword from sweeping.
+		swept := java && !jab && !critical && !sprintHit && p.sweep(e, i)
+		switch {
+		case critical:
+			meleeSound("crit")
+		case swept:
+			meleeSound("sweep")
+		default:
+			meleeSound("strong")
+		}
+	}
 
 	if smash {
 		p.smashEffects(e, force, height, fallDistance, i)
@@ -2497,11 +2605,16 @@ func (p *Player) UseItemAsAttack() bool {
 func (p *Player) attackWithSpear() bool {
 	held, _ := p.HeldItems()
 	spear, ok := held.Item().(item.Spear)
-	if !ok || p.HasCooldown(held.Item()) || p.Dead() || !p.GameMode().AllowsInteraction() {
+	java := javaCombat(p)
+	if !ok || (!java && p.HasCooldown(held.Item())) || p.Dead() || !p.GameMode().AllowsInteraction() {
 		return false
 	}
 	p.SwingArm()
-	p.SetCooldown(held.Item(), spear.Cooldown())
+	if !java {
+		p.SetCooldown(held.Item(), spear.Cooldown())
+	}
+	p.javaSpearSound(spear, "attack")
+	p.java.stabHit = false
 
 	for _, target := range p.spearTargets(spear) {
 		if held, _ := p.HeldItems(); held.Empty() {
@@ -2509,6 +2622,9 @@ func (p *Player) attackWithSpear() bool {
 			break
 		}
 		p.attackEntity(target.e, true)
+	}
+	if p.java.stabHit {
+		p.javaSpearSound(spear, "hit")
 	}
 	p.spearLunge()
 	return true
@@ -2746,6 +2862,8 @@ func (p *Player) spearChargeEntity(living entity.Living, spear item.Spear, damag
 		return false
 	}
 
+	java := javaCombat(p)
+	immuneBefore := insideImmunity(living)
 	accepted := false
 	if damage {
 		// Like in the Java Edition, the damage is the base damage of a player plus the relative speed times the
@@ -2778,7 +2896,19 @@ func (p *Player) spearChargeEntity(living entity.Living, spear item.Spear, damag
 		// Nothing happened to the target, so the spear isn't used either.
 		return false
 	}
-	if knockback {
+	p.javaSpearSound(spear, "kinetic")
+	if t, ok := living.(*Player); ok && java {
+		extra := 0.0
+		if knockback {
+			extra = javaKnockback
+		}
+		if accepted {
+			p.javaHitKnockback(t, !immuneBefore, javaKnockback, javaKnockback, extra)
+		} else if !damage {
+			p.javaHitKnockback(t, false, javaKnockback, javaKnockback, extra)
+		}
+		p.java.sprintUsed = true
+	} else if knockback {
 		living.KnockBack(p.Position(), force, height)
 	}
 	// Like in the Java Edition, every living entity that is affected costs the spear a durability point.
@@ -3164,7 +3294,16 @@ func (p *Player) smashEffects(target world.Entity, force, height, fallDistance f
 	// Like in Java Edition (MaceItem.hurtEnemy), a smash cancels the vertical motion of the attacker (leaving
 	// 0.01 so it does not stick to the ground), keeps the horizontal motion, and makes the fall below the point of
 	// the smash the only part of the next fall that can deal fall damage.
-	p.SetClientMotionY(0.01)
+	java := javaCombat(p)
+	if java {
+		// Java sends the velocity its server holds, which drops most of the horizontal momentum of the client.
+		v := p.JavaMotion()
+		v[1] = 0.01
+		p.java.motion = v
+		p.applyKnockbackVelocity(v)
+	} else {
+		p.SetClientMotionY(0.01)
+	}
 	y := p.Position()[1]
 	if p.fallImpact && p.fallImpactY <= y {
 		y = p.fallImpactY
@@ -3217,7 +3356,10 @@ func (p *Player) smashEffects(target world.Entity, force, height, fallDistance f
 		}
 		// Java adds the horizontal push, but a fixed 0.7 upwards, to the motion of the entity.
 		impulse := mgl64.Vec3{horizontal[0], 0.7, horizontal[2]}
-		if imp, ok := other.(interface{ AddImpulse(mgl64.Vec3) }); ok {
+		if t, ok := other.(*Player); ok && javaCombat(t) {
+			t.java.motion = t.JavaMotion().Add(impulse)
+			t.applyKnockbackVelocity(t.java.motion)
+		} else if imp, ok := other.(interface{ AddImpulse(mgl64.Vec3) }); ok {
 			imp.AddImpulse(impulse)
 		} else if mover, ok := other.(interface {
 			SetVelocity(mgl64.Vec3)
@@ -3602,6 +3744,7 @@ func (p *Player) forceTeleport(pos mgl64.Vec3) {
 
 // teleport teleports the player to a target position in the world without updating non-positional state.
 func (p *Player) teleport(pos mgl64.Vec3) {
+	p.java.motion, p.java.hasPrev = mgl64.Vec3{}, false
 	for _, v := range p.viewers() {
 		v.ViewEntityTeleport(p, pos)
 	}
@@ -3832,6 +3975,8 @@ func (p *Player) inLiquid() bool {
 // motion (see ClientMotion) plus the impulse, so the momentum the player already has, such as the upwards
 // speed of a jump, is kept. SetVelocity would replace the motion of the player with the velocity passed.
 func (p *Player) AddImpulse(impulse mgl64.Vec3) {
+	// Java's server keeps the impulses that are not melee knockback.
+	p.java.motion = p.java.motion.Add(impulse)
 	if p.session() == session.Nop {
 		p.data.Vel = p.data.Vel.Add(impulse)
 		return
@@ -4207,6 +4352,7 @@ func (p *Player) Tick(tx *world.Tx, current int64) {
 		}
 	}
 
+	p.tickJavaMotion()
 	p.portalTravel.StopPortalContact()
 }
 

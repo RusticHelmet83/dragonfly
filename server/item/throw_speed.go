@@ -9,6 +9,10 @@ import "github.com/df-mc/dragonfly/server/world"
 // crossbow instead.
 var ThrowSpeed func(owner world.Entity, entityType string) (speed float64, ok bool)
 
+// JavaThrow, if set, reports whether a projectile of the type passed thrown by owner follows the rules of Java
+// Edition, and the pitch offset of its throw direction. It is set by the entity package.
+var JavaThrow func(owner world.Entity, entityType string) (pitchOffset float64, ok bool)
+
 // throwSpeed returns the speed a projectile of the type passed is thrown at by owner: the configured speed, see
 // ThrowSpeed, or vanilla if none is configured. Items multiply their throw direction with it, so the projectile is
 // launched at that speed right away.

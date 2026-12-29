@@ -43,6 +43,15 @@ type ProjectileTuning struct {
 	// client-side throw delay (sending a 0-tick item cooldown) so throwables
 	// can be thrown at full CPS.
 	Cooldown *time.Duration
+	// Java turns on the flight and hit rules of Java Edition 26.3 for the projectile: the order in which it moves,
+	// slows down and falls, 0.6 (arrows) or 0.8 water inertia, a hit margin that grows from 0 to 0.3 over the first
+	// ticks, not hitting its owner until it has left them, launching from 0.1 below the eyes, the throw direction
+	// of PitchOffset, and the Java arrow critical, Punch, crossbow and lingering potion behaviour. Nil means off.
+	Java *bool
+	// PitchOffset is added to the pitch of the thrower for the vertical part of the throw direction, like the
+	// yOffset of Java's shootFromRotation: -20 for splash potions, lingering potions and bottles of enchanting.
+	// Only used if Java is on.
+	PitchOffset *float64
 }
 
 // Float returns a pointer to v, for the fields of ProjectileTuning.
@@ -97,7 +106,18 @@ func (t ProjectileTuning) overriddenBy(o ProjectileTuning) ProjectileTuning {
 	if o.Cooldown != nil {
 		t.Cooldown = o.Cooldown
 	}
+	if o.Java != nil {
+		t.Java = o.Java
+	}
+	if o.PitchOffset != nil {
+		t.PitchOffset = o.PitchOffset
+	}
 	return t
+}
+
+// Overlay returns t with every field that is set in o replaced by the one of o.
+func (t ProjectileTuning) Overlay(o ProjectileTuning) ProjectileTuning {
+	return t.overriddenBy(o)
 }
 
 // ResolveProjectileTuning returns the effective tuning for owner and entityType,
@@ -144,6 +164,16 @@ func PrepareProjectile(opts *world.EntitySpawnOpts, conf *ProjectileBehaviourCon
 	if t.Drag != nil {
 		conf.Drag = *t.Drag
 	}
+	if t.Java != nil && *t.Java {
+		conf.Java = true
+		conf.MoveBeforeForces = entityType == ProjectileArrow
+		if conf.WaterDrag == 0 {
+			conf.WaterDrag = 0.2
+			if entityType == ProjectileArrow {
+				conf.WaterDrag = 0.4
+			}
+		}
+	}
 	if owner == nil {
 		return
 	}
@@ -171,7 +201,7 @@ func PrepareProjectile(opts *world.EntitySpawnOpts, conf *ProjectileBehaviourCon
 			inherit = v
 		}
 	}
-	if !inherit {
+	if !inherit || conf.NoInheritMotion {
 		return
 	}
 	if src, ok := owner.(throwMotionSource); ok {

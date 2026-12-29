@@ -28,4 +28,18 @@ func ThrowSpeedOf(owner world.Entity, entityType string) (speed float64, ok bool
 func init() {
 	// Lets the items of the item package, which can't import this package, read the configured throw speed.
 	item.ThrowSpeed = ThrowSpeedOf
+	item.JavaThrow = JavaThrowOf
+}
+
+// JavaThrowOf reports whether projectiles of the type passed thrown by owner follow the Java rules (see
+// ProjectileTuning.Java), and the pitch offset of their throw direction.
+func JavaThrowOf(owner world.Entity, entityType string) (pitchOffset float64, ok bool) {
+	t := ResolveProjectileTuning(owner, entityType)
+	if t.Java == nil || !*t.Java {
+		return 0, false
+	}
+	if t.PitchOffset != nil {
+		pitchOffset = *t.PitchOffset
+	}
+	return pitchOffset, true
 }

@@ -5,6 +5,7 @@ import (
 	"github.com/df-mc/dragonfly/server/item/potion"
 	"github.com/df-mc/dragonfly/server/world"
 	"github.com/df-mc/dragonfly/server/world/sound"
+	"github.com/go-gl/mathgl/mgl64"
 	"math"
 )
 
@@ -22,7 +23,8 @@ func (s SplashPotion) MaxCount() int {
 // Use ...
 func (s SplashPotion) Use(tx *world.Tx, user User, ctx *UseContext) bool {
 	create := tx.World().EntityRegistry().Config().SplashPotion
-	opts := world.EntitySpawnOpts{Position: eyePosition(user), Velocity: throwableOffset(user.Rotation()).Vec3().Mul(throwSpeed(user, "minecraft:splash_potion", 0.5))}
+	pos, dir := launch(user, "minecraft:splash_potion", user.Rotation(), func() mgl64.Vec3 { return throwableOffset(user.Rotation()).Vec3() })
+	opts := world.EntitySpawnOpts{Position: pos, Velocity: dir.Mul(throwSpeed(user, "minecraft:splash_potion", 0.5))}
 	tx.AddEntity(create(opts, s.Type, user))
 	tx.PlaySound(user.Position(), sound.ItemThrow{})
 

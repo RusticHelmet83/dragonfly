@@ -149,6 +149,16 @@ type ProjectileBehaviourConfig struct {
 	// it, like hitting a ghast's fireball. See DeflectProjectile. Unlike a
 	// damageable entity, other projectiles still fly straight through it.
 	Deflectable bool
+	// Java applies the flight and hit rules of Java Edition, see ProjectileTuning.Java. It is set by
+	// PrepareProjectile.
+	Java bool
+	// MoveBeforeForces makes the projectile move with its velocity before drag and gravity are applied to it, like a
+	// Java arrow. Otherwise gravity and drag are applied first. It is only used if Java is set.
+	MoveBeforeForces bool
+	// NoInheritMotion keeps the motion of the owner from being added to the launch velocity, like a Java crossbow.
+	NoInheritMotion bool
+	// PunchLevel is the level of the Punch enchantment of the bow, used for the Java Punch knockback.
+	PunchLevel int
 }
 
 func (conf ProjectileBehaviourConfig) Apply(data *world.EntityData) {
@@ -169,7 +179,8 @@ func (conf ProjectileBehaviourConfig) New() *ProjectileBehaviour {
 		mc: &MovementComputer{
 			Gravity:           conf.Gravity,
 			Drag:              conf.Drag,
-			DragBeforeGravity: true,
+			// Java thrown projectiles apply gravity first and then drag.
+			DragBeforeGravity: !conf.Java,
 		},
 	}
 }
@@ -195,6 +206,8 @@ type ProjectileBehaviour struct {
 	// projectile was redirected by an entity.
 	prevPos   mgl64.Vec3
 	deflected bool
+	// leftOwner is set once a Java projectile no longer touches its owner, after which it may hit them.
+	leftOwner bool
 }
 
 // PreviousPosition returns the position the projectile had at the start of the
@@ -217,7 +230,12 @@ func (lt *ProjectileBehaviour) ProjectileBehaviour() *ProjectileBehaviour {
 // Explode adds velocity to a projectile to blast it away from the explosion's
 // source.
 func (lt *ProjectileBehaviour) Explode(e *Ent, src world.ExplosionSource, impact float64) {
-	e.data.Vel = e.Velocity().Add(e.Position().Sub(src.Position()).Normalize().Mul(impact))
+	// Wind charges ignore explosions in Java. Everything else is pushed towards its eyes, which are at 85% of its
+	// height.
+	if e.H().Type() == WindChargeType {
+		return
+	}
+	explosionPush(e, src, impact, e.H().Type().BBox(e).Height()*0.85)
 }
 
 // Potion returns the potion.Potion that is applied to an entity if hit by the
@@ -259,6 +277,13 @@ func (lt *ProjectileBehaviour) Tick(e *Ent, tx *world.Tx) *Movement {
 	}
 	vel := e.Velocity()
 	lt.prevPos = e.Position()
+	if lt.conf.Java {
+		lt.checkLeftOwner(e, tx)
+		if lt.conf.MoveBeforeForces && lt.conf.WaterDrag > 0 && projectileInWater(tx, e) {
+			// A Java arrow in water loses speed before it moves.
+			vel = vel.Mul(1 - lt.conf.WaterDrag)
+		}
+	}
 	m, result := lt.tickMovement(e, tx)
 	e.data.Pos, e.data.Vel, e.data.Rot = m.pos, m.vel, m.rot
 
@@ -395,7 +420,11 @@ func (lt *ProjectileBehaviour) hitEntity(victim world.Entity, e *Ent, vel mgl64.
 	src := ProjectileDamageSource{Projectile: e, Owner: owner, Piercing: lt.conf.PiercingLevel > 0}
 	dmg := math.Ceil(lt.conf.Damage * vel.Len())
 	if lt.conf.Critical {
-		dmg += rand.Float64() * dmg / 2
+		if lt.conf.Java {
+			dmg += float64(javaCritBonus(int(dmg), rand.IntN))
+		} else {
+			dmg += rand.Float64() * dmg / 2
+		}
 	}
 	if l, ok := victim.(Living); ok {
 		_, result := l.Hurt(dmg, src)
@@ -407,12 +436,24 @@ func (lt *ProjectileBehaviour) hitEntity(victim world.Entity, e *Ent, vel mgl64.
 			return false
 		}
 		force, height := 0.45, 0.3608
+		if lt.conf.Java {
+			force, height = JavaHurtKnockback(victim)
+		}
+		fixed := false
 		if ProjectileKnockback != nil && owner != nil {
 			if f, h, ok := ProjectileKnockback(owner, e); ok {
-				force, height = f, h
+				force, height, fixed = f, h, true
 			}
 		}
-		l.KnockBack(l.Position().Sub(vel), force+lt.conf.KnockBackForceAddend, height+lt.conf.KnockBackHeightAddend)
+		forceAdd, heightAdd := lt.conf.KnockBackForceAddend, lt.conf.KnockBackHeightAddend
+		if lt.conf.Java && lt.conf.PunchLevel > 0 {
+			forceAdd, heightAdd = javaPunch(lt.conf.PunchLevel, knockBackResistance(victim))
+		}
+		// Victims that keep a Java velocity get the Java knockback, with their momentum, instead.
+		k, java := l.(javaKnockBacker)
+		if !lt.conf.Java || fixed || !java || !k.JavaProjectileKnockBack(l.Position().Sub(vel), javaPunchPush(lt.conf.PunchLevel, vel, knockBackResistance(victim))) {
+			l.KnockBack(l.Position().Sub(vel), force+forceAdd, height+heightAdd)
+		}
 
 		for _, eff := range lt.conf.Potion.Effects() {
 			if lasting, ok := eff.Type().(effect.LastingType); ok {
@@ -458,14 +499,22 @@ func (lt *ProjectileBehaviour) tickMovement(e *Ent, tx *world.Tx) (*Movement, tr
 	pos, vel := e.Position(), e.Velocity()
 	viewers := tx.Viewers(pos)
 
-	if lt.conf.WaterDrag > 0 && projectileInWater(tx, e) {
+	javaArrow := lt.conf.Java && lt.conf.MoveBeforeForces
+	inWater := lt.conf.WaterDrag > 0 && projectileInWater(tx, e)
+	if inWater {
 		saved := lt.mc.Drag
 		lt.mc.Drag = lt.conf.WaterDrag
 		defer func() { lt.mc.Drag = saved }()
 	}
 
 	velBefore := vel
-	vel = lt.mc.applyHorizontalForces(tx, pos, lt.mc.applyVerticalForces(vel))
+	if javaArrow {
+		if inWater {
+			vel = vel.Mul(1 - lt.conf.WaterDrag)
+		}
+	} else {
+		vel = lt.mc.applyHorizontalForces(tx, pos, lt.mc.applyVerticalForces(vel))
+	}
 	rot := cube.Rotation{
 		mgl64.RadToDeg(math.Atan2(vel[0], vel[2])),
 		mgl64.RadToDeg(math.Atan2(vel[1], math.Hypot(vel[0], vel[2]))),
@@ -477,11 +526,18 @@ func (lt *ProjectileBehaviour) tickMovement(e *Ent, tx *world.Tx) (*Movement, tr
 		ok  bool
 	)
 	if !mgl64.FloatEqual(end.Sub(pos).LenSqr(), 0) {
-		if hit, ok = trace.PerformGrow(pos, end, tx, e.H().Type().BBox(e).Grow(1.0), lt.ignores(e), lt.catchGrow(e)); ok {
+		if lt.conf.Java {
+			hit, ok = trace.PerformMargin(pos, end, tx, e.H().Type().BBox(e).Grow(1.0), lt.ignores(e), javaHitMargin(e.data.Age), lt.catchGrow(e))
+		} else {
+			hit, ok = trace.PerformGrow(pos, end, tx, e.H().Type().BBox(e).Grow(1.0), lt.ignores(e), lt.catchGrow(e))
+		}
+		if ok {
 			if _, ok := hit.(trace.BlockResult); ok {
 				// Undo the gravity because the velocity as a result of gravity
 				// at the point of collision should be 0.
-				vel[1] = (vel[1] + lt.mc.Gravity) / (1 - lt.mc.Drag)
+				if !javaArrow {
+					vel[1] = (vel[1] + lt.mc.Gravity) / (1 - lt.mc.Drag)
+				}
 				x, y, z := vel.Mul(lt.conf.BlockCollisionVelocityMultiplier).Elem()
 				// Calculate multipliers for all coordinates: 1 for the ones that
 				// weren't on the same axis as the one collided with, -1 for the one
@@ -493,6 +549,15 @@ func (lt *ProjectileBehaviour) tickMovement(e *Ent, tx *world.Tx) (*Movement, tr
 				vel = zeroVec3
 			}
 			end = hit.Position()
+		}
+	}
+	// A Java arrow only slows down and falls after it has moved. In water it has already been slowed.
+	if javaArrow && (hit == nil || lt.conf.PiercingLevel > 0) {
+		if _, block := hit.(trace.BlockResult); !block {
+			if !inWater {
+				vel = vel.Mul(1 - lt.conf.Drag)
+			}
+			vel[1] -= lt.conf.Gravity
 		}
 	}
 	return &Movement{v: viewers, e: e, pos: end, vel: vel, dpos: end.Sub(pos), dvel: vel.Sub(velBefore), rot: rot}, hit
@@ -564,6 +629,9 @@ func (lt *ProjectileBehaviour) ignores(e *Ent) trace.EntityFilter {
 				itself := e.H() == other.H()
 				damageable := DamageableEntity(other) || lt.collidesWith(e, other)
 				owner := e.data.Age < time.Second/4 && lt.conf.Owner == other.H()
+				if lt.conf.Java {
+					owner = !lt.leftOwner && lt.conf.Owner == other.H()
+				}
 				collidedEntity := slices.Contains(lt.collidedEntities, other.H())
 				if spectator || itself || !damageable || owner || collidedEntity {
 					continue

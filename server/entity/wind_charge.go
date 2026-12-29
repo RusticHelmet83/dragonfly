@@ -168,8 +168,15 @@ func windChargeBurst(e *Ent, tx *world.Tx, impact mgl64.Vec3, direct world.Entit
 			if b, ok := e.Behaviour().(*ProjectileBehaviour); ok {
 				from = b.PreviousPosition()
 			}
-			living.KnockBack(from, force, height)
+			if java, ok := direct.(interface{ JavaKnockBack(mgl64.Vec3) bool }); !ok || !java.JavaKnockBack(from) {
+				living.KnockBack(from, force, height)
+			}
 		}
+	}
+
+	if _, living := direct.(Living); !living && direct != nil {
+		// Java hurts whatever a wind charge hits, which sets off an end crystal.
+		HurtEntity(direct, 1, ProjectileDamageSource{Projectile: e, Owner: owner})
 	}
 
 	windExplosion(tx, impact, windChargeBurstRadius, windChargeBurstForce, true)
@@ -198,6 +205,10 @@ func windExplosion(tx *world.Tx, impact mgl64.Vec3, radius, force float64, windC
 		// Like in Java, every entity is pushed by the explosion, not only living ones: loose items, ender pearls,
 		// arrows and other projectiles fly away too. Wind charges themselves ignore it.
 		if living, ok := other.(Living); ok && living.Dead() {
+			continue
+		}
+		// Java's wind charges leave dropped items where they are.
+		if windCharge && other.H().Type() == ItemType {
 			continue
 		}
 		if fs, ok := other.(world.FakeSpectator); ok && fs.IsFakeSpectating() {

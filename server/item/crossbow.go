@@ -1,11 +1,13 @@
 package item
 
 import (
+	"math"
 	"time"
 
 	"github.com/df-mc/dragonfly/server/block/cube"
 	"github.com/df-mc/dragonfly/server/world"
 	"github.com/df-mc/dragonfly/server/world/sound"
+	"github.com/go-gl/mathgl/mgl64"
 )
 
 // Crossbow is a ranged weapon similar to a bow that uses arrows or fireworks
@@ -138,6 +140,10 @@ func (c Crossbow) ReleaseCharge(releaser Releaser, tx *world.Tx, ctx *UseContext
 		ObtainArrowOnPickup: !creative,
 		PiercingLevel:       pierceLevel,
 	}
+	if javaCrossbow(releaser) {
+		// Java: base damage 2 and no motion of the shooter (CrossbowItem, Projectile.shoot).
+		arrowConf.Damage, arrowConf.NoInheritMotion = 2, true
+	}
 	c.shoot(releaser, tx, 0, arrowConf)
 	if multishot {
 		arrowConf.ObtainArrowOnPickup = false
@@ -176,14 +182,37 @@ func (c Crossbow) shoot(releaser Releaser, tx *world.Tx, offsetAngle float64, ar
 	} else {
 		createArrow := tx.World().EntityRegistry().Config().Arrow
 		arrowConf.Tip = c.Item.Item().(Arrow).Tip
-		arrow := createArrow(world.EntitySpawnOpts{
+		opts := world.EntitySpawnOpts{
 			Position: torsoPosition(releaser),
 			// The speed of the arrow tuning is a multiplier of the launch velocity of the crossbow (1 by default).
 			Velocity: dirVec.Mul(5.15 * throwSpeed(releaser, "minecraft:arrow", 1)),
 			Rotation: rot.Neg(),
-		}, arrowConf)
+		}
+		if javaCrossbow(releaser) {
+			opts.Position = eyePosition(releaser).Sub(mgl64.Vec3{0, 0.1})
+			opts.Velocity = javaMultishot(rot, offsetAngle).Mul(3.15)
+		}
+		arrow := createArrow(opts, arrowConf)
 		tx.AddEntity(arrow)
 	}
+}
+
+// javaCrossbow reports whether the crossbow of releaser follows the Java rules.
+func javaCrossbow(releaser Releaser) bool {
+	if JavaThrow == nil {
+		return false
+	}
+	_, ok := JavaThrow(releaser, "minecraft:arrow")
+	return ok
+}
+
+// javaMultishot turns the look direction by angle degrees around the up vector of the shooter, like Java's
+// CrossbowItem.shootProjectile.
+func javaMultishot(r cube.Rotation, angle float64) mgl64.Vec3 {
+	dir := r.Vec3()
+	up := cube.Rotation{r.Yaw(), r.Pitch() - 90}.Vec3()
+	sin, cos := math.Sincos(mgl64.DegToRad(angle))
+	return dir.Mul(cos).Add(up.Cross(dir).Mul(sin))
 }
 
 // applyDamage applies damage on a UseContext based on the projectile loaded

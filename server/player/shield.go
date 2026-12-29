@@ -242,7 +242,11 @@ func (p *Player) DisableShield(d time.Duration) {
 	p.setCooldown(item.Shield{}, d, false)
 	p.resetShieldBlocking()
 	if p.tx != nil {
-		p.tx.PlaySound(p.Position(), sound.ShieldBlock{})
+		if javaCombat(p) {
+			p.javaSound("item.shield.break")
+		} else {
+			p.tx.PlaySound(p.Position(), sound.ShieldBlock{})
+		}
 		p.updateState()
 	}
 }

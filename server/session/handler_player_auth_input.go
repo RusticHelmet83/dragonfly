@@ -104,6 +104,9 @@ func (h PlayerAuthInputHandler) handleActions(pk *packet.PlayerAuthInput, s *Ses
 	h.handleInputFlags(pk.InputData, s, c)
 	s.ignoreStopSprint = false
 	h.applyAutoSprint(pk, s, c, autoSprint)
+	if in, ok := c.(interface{ SprintInput(forward float64, startSprint bool) }); ok {
+		in.SprintInput(float64(pk.MoveVector[1]), pk.InputData.Load(packet.InputFlagStartSprinting))
+	}
 
 	if pk.InputData.Load(packet.InputFlagPerformItemStackRequest) {
 		request, ok := pk.ItemStackRequest.Value()

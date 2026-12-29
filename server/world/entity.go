@@ -580,6 +580,8 @@ type ArrowSpawnConfig struct {
 	// through PiercingLevel entities and damages PiercingLevel+1 in total. A
 	// value of 0 means no piercing.
 	PiercingLevel int
+	// NoInheritMotion keeps the motion of the owner from being added to the velocity of the arrow.
+	NoInheritMotion bool
 	// Tip specifies the potion tip carried by the arrow.
 	Tip any
 }

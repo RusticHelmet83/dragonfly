@@ -4,6 +4,7 @@ import (
 	"github.com/df-mc/dragonfly/server/item/potion"
 	"github.com/df-mc/dragonfly/server/world"
 	"github.com/df-mc/dragonfly/server/world/sound"
+	"github.com/go-gl/mathgl/mgl64"
 	"math"
 	"time"
 )
@@ -84,10 +85,11 @@ func (Bow) Release(releaser Releaser, tx *world.Tx, ctx *UseContext, duration ti
 	}
 
 	create := tx.World().EntityRegistry().Config().Arrow
+	pos, dir := launch(releaser, "minecraft:arrow", releaser.Rotation(), func() mgl64.Vec3 { return releaser.Rotation().Vec3() })
 	opts := world.EntitySpawnOpts{
-		Position: eyePosition(releaser),
+		Position: pos,
 		// The speed of the arrow tuning is a multiplier of the launch velocity of the bow (1 by default).
-		Velocity: releaser.Rotation().Vec3().Mul(force * 5 * throwSpeed(releaser, "minecraft:arrow", 1)),
+		Velocity: dir.Mul(force * 5 * throwSpeed(releaser, "minecraft:arrow", 1)),
 		Rotation: releaser.Rotation().Neg(),
 	}
 	projectile := tx.AddEntity(create(opts, world.ArrowSpawnConfig{
