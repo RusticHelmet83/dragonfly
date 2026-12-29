@@ -10,6 +10,7 @@ import (
 	"github.com/df-mc/dragonfly/server/entity"
 	"github.com/df-mc/dragonfly/server/entity/effect"
 	"github.com/df-mc/dragonfly/server/item"
+	"github.com/df-mc/dragonfly/server/item/enchantment"
 	"github.com/df-mc/dragonfly/server/session"
 	"github.com/df-mc/dragonfly/server/world"
 	"github.com/go-gl/mathgl/mgl64"
@@ -31,7 +32,7 @@ const (
 	javaKnockback = 0.4
 	// javaExtraKnockback is added for hitting while sprinting and for each level of Knockback.
 	javaExtraKnockback = 0.5
-	// sweepDamage is the damage of the sweep of a sword, with no enchantment bonus.
+	// sweepDamage is the damage of the sweep of a sword without Sharpness.
 	sweepDamage = 1.0
 )
 
@@ -55,6 +56,9 @@ type javaState struct {
 	// no knockback of its own.
 	differenceHit     bool
 	differenceHitTick int64
+
+	// totemPops counts the totems that have popped.
+	totemPops int
 }
 
 // javaCombat reports whether p fights by the rules of Java Edition.
@@ -184,19 +188,18 @@ func (p *Player) JavaKnockBack(src mgl64.Vec3) bool {
 }
 
 // JavaProjectileKnockBack is JavaKnockBack followed by push, which is added on top (the Punch of an arrow). A
-// stronger hit inside the immunity window only gets the push, as in Java.
+// stronger hit inside the immunity window sends nothing, as in Java.
 func (p *Player) JavaProjectileKnockBack(src, push mgl64.Vec3) bool {
 	if !javaCombat(p) {
 		return false
 	}
 	v := p.JavaMotion()
-	difference := p.java.differenceHit && p.tx.CurrentTick() == p.java.differenceHitTick
-	if !difference {
-		v = JavaKnockback(v, javaKnockback, javaKnockback, p.Position().Sub(src), p.Armour().KnockBackResistance(), p.standing())
-	} else if push == (mgl64.Vec3{}) {
+	if p.java.differenceHit && p.tx.CurrentTick() == p.java.differenceHitTick {
+		// Java does not send the player their motion for such a hit: only the server keeps the push.
+		p.java.motion = v.Add(push)
 		return true
 	}
-	v = v.Add(push)
+	v = JavaKnockback(v, javaKnockback, javaKnockback, p.Position().Sub(src), p.Armour().KnockBackResistance(), p.standing()).Add(push)
 	p.java.motion = v
 	p.applyKnockbackVelocity(v)
 	return true
@@ -223,7 +226,8 @@ func (p *Player) javaSpearSound(spear item.Spear, kind string) {
 }
 
 // javaHitKnockback knocks target back like a Java hit: first the knockback of being hurt, away from p, unless
-// direct is false, then the extra knockback where p looks, if extra is above 0.
+// direct is false, then the extra knockback where p looks, if extra is above 0. Without the first one, Java does not
+// send the target their motion (Player.causeExtraKnockback checks syncVelocity): only the server keeps the extra.
 func (p *Player) javaHitKnockback(target *Player, direct bool, power, lift, extra float64) {
 	if !direct && extra <= 0 {
 		return
@@ -234,6 +238,10 @@ func (p *Player) javaHitKnockback(target *Player, direct bool, power, lift, extr
 	}
 	if extra > 0 {
 		v = JavaKnockback(v, extra, lift, cube.Rotation{p.Rotation().Yaw(), 0}.Vec3(), resistance, grounded)
+	}
+	if !direct {
+		target.java.motion = v
+		return
 	}
 	target.applyKnockbackVelocity(v)
 }
@@ -287,7 +295,12 @@ func (p *Player) sweep(target world.Entity, held item.Stack) bool {
 			continue
 		}
 		direct := !insideImmunity(other)
-		if _, result := l.Hurt(sweepDamage, entity.AttackDamageSource{Attacker: p}); !result.Accepted() {
+		damage := sweepDamage
+		if e, ok := held.Enchantment(enchantment.Sharpness); ok {
+			// Java's Sharpness (0.5 per level plus 0.5) applies to the sweep (Player.doSweepAttack).
+			damage += 0.5*float64(e.Level()) + 0.5
+		}
+		if _, result := l.Hurt(damage, entity.AttackDamageSource{Attacker: p}); !result.Accepted() {
 			continue
 		}
 		if t, ok := other.(*Player); ok {

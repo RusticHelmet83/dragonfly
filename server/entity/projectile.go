@@ -177,8 +177,8 @@ func (conf ProjectileBehaviourConfig) New() *ProjectileBehaviour {
 		collided:      conf.CollisionPosition != cube.Pos{},
 		collisionPos:  conf.CollisionPosition,
 		mc: &MovementComputer{
-			Gravity:           conf.Gravity,
-			Drag:              conf.Drag,
+			Gravity: conf.Gravity,
+			Drag:    conf.Drag,
 			// Java thrown projectiles apply gravity first and then drag.
 			DragBeforeGravity: !conf.Java,
 		},

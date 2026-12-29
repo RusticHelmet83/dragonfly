@@ -16,7 +16,7 @@ const (
 	shieldAttackCooldown                     = time.Second / 2
 	shieldTickDuration                       = time.Second / 20
 	shieldExplosionKnockBackMultiplier       = 0.2
-	shieldItemName       = "minecraft:shield"
+	shieldItemName                           = "minecraft:shield"
 )
 
 // shieldState holds the player's active shield input, timing and transient visual state.

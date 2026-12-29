@@ -864,14 +864,19 @@ func (p *Player) Hurt(dmg float64, src world.DamageSource) (float64, world.HurtR
 			return 0, world.HurtBlocked
 		}
 	}
+	// Java's Player.hurtServer ignores a hit of 0 damage, such as a snowball: it starts no immunity window. The hit
+	// is still accepted, so that the knockback some modes give such projectiles applies.
+	zero := java && dmg <= 0
 	if differenceHit {
 		p.lastDamage = totalDamage
 		p.java.differenceHitTick = p.tx.CurrentTick()
-	} else {
+	} else if !zero {
 		p.setAttackImmunity(immunity, totalDamage)
 	}
 	p.java.differenceHit = differenceHit
-	p.java.lastRawDamage = dmg
+	if !zero {
+		p.java.lastRawDamage = dmg
+	}
 
 	if a := p.Absorption(); a > 0 {
 		remaining := a - damageLeft
@@ -943,6 +948,7 @@ func (p *Player) Hurt(dmg float64, src world.DamageSource) (float64, world.HurtR
 
 // applyTotemEffects is an unexported function that is used to handle totem effects.
 func (p *Player) applyTotemEffects() {
+	p.java.totemPops++
 	// Java (DeathProtection) leaves 1 health point and clears every effect before adding its own.
 	p.addHealth(1 - p.Health())
 	for _, e := range p.Effects() {
@@ -983,7 +989,8 @@ func (p *Player) Explode(src world.ExplosionSource, impact float64) {
 	// An explosion other than that of a wind charge ends the fall damage grace of a burst right away.
 	p.ClearFallGrace()
 	// Java Edition (ExplosionDamageCalculator#getEntityDamageAmount) doesn't round the damage down.
-	p.Hurt((impact*impact+impact)*3.5*src.Size()*2+1, entity.ExplosionDamageSource{Source: src})
+	immuneBefore := time.Now().Before(p.immuneUntil)
+	_, result := p.Hurt((impact*impact+impact)*3.5*src.Size()*2+1, entity.ExplosionDamageSource{Source: src})
 	if !p.GameMode().AllowsTakingDamage() && p.Flying() {
 		return
 	}
@@ -994,6 +1001,13 @@ func (p *Player) Explode(src world.ExplosionSource, impact float64) {
 		dir = mgl64.Vec3{}
 	}
 	knockback := dir.Mul(impact * (1.0 - p.ExplosionKnockbackResistance()))
+	if javaCombat(p) && !immuneBefore && !result.Blocked() && time.Now().Before(p.immuneUntil) {
+		// A full hit makes Java's server send the velocity it holds, after the explosion packet: it replaces the
+		// motion of the client (LivingEntity.markHurt, ServerEntity.sendChanges).
+		p.java.motion = p.JavaMotion().Add(knockback)
+		p.applyKnockbackVelocity(p.java.motion)
+		return
+	}
 	// Like Java's pushFromExplosion, the knockback is added to the motion the client has right now.
 	p.AddImpulse(knockback)
 }
@@ -2487,11 +2501,19 @@ func (p *Player) attackEntity(e world.Entity, jab bool) bool {
 	}
 	hadTotem := holdsTotem(living)
 	immuneBefore := insideImmunity(e)
+	popsBefore := 0
+	if t, ok := living.(*Player); ok {
+		popsBefore = t.java.totemPops
+	}
 	n, result := living.Hurt(dmg, src)
 	// A totem of undying that pops absorbs the hit, which makes Hurt report the
 	// entity as not accepting the hit. The attack itself still landed though, so a
 	// smash attack must still apply its effects (Wind Burst, fall distance reset).
 	totemPopped := !result.Accepted() && !result.Blocked() && hadTotem && !holdsTotem(living)
+	// With a second totem in the other hand the check above misses the pop.
+	if t, ok := living.(*Player); ok && java && !result.Accepted() && t.java.totemPops != popsBefore {
+		totemPopped = true
+	}
 	i, left := p.HeldItems()
 
 	if durable, ok := i.Item().(item.Durable); ok {

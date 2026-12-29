@@ -206,7 +206,9 @@ func TestDifferenceHitGetsOnlyExtraKnockback(t *testing.T) {
 		a.StartSprinting()
 		a.AttackEntity(b)
 		// Harness "stab_extra_only" with a power of 0.5: half of -0.0784 plus 0.5 is capped at 0.4.
-		near(t, "sprinting", b.data.Vel, mgl64.Vec3{0, 0.4, 0.5})
+		// The player is sent nothing (Player.java:1141); only the server velocity keeps it.
+		near(t, "sent to the client", b.data.Vel, mgl64.Vec3{})
+		near(t, "sprinting", b.java.motion, mgl64.Vec3{0, 0.4, 0.5})
 	})
 }
 
@@ -244,8 +246,8 @@ func TestSweep(t *testing.T) {
 				}
 				return
 			}
-			// 1 damage with no enchantment bonus, knocked back from the attacker and where they look.
-			if c.Health() != 19 {
+			// 1 damage plus Sharpness V (0.5*5+0.5), knocked back from the attacker and where they look.
+			if c.Health() != 16 {
 				t.Error("sweep damage", 20-c.Health())
 			}
 			dir := mgl64.Vec3{1, 0, 2}.Normalize().Mul(0.4)
