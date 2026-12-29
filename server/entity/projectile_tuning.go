@@ -192,6 +192,25 @@ func PrepareProjectile(opts *world.EntitySpawnOpts, conf *ProjectileBehaviourCon
 		}
 	}
 
+	if !conf.NoInheritMotion {
+		opts.Velocity = opts.Velocity.Add(InheritedMotion(owner, entityType))
+	}
+}
+
+// InheritedMotion returns the motion of owner that is added to the launch velocity of a projectile of the type passed
+// that they throw or shoot: nothing if the type does not inherit it, and no vertical motion while they stand on the
+// ground. Code that aims for an owner, such as that of a bot, can use it to compensate.
+func InheritedMotion(owner world.Entity, entityType string) mgl64.Vec3 {
+	src, ok := owner.(throwMotionSource)
+	if !ok {
+		return mgl64.Vec3{}
+	}
+	t := ProjectileTuningOf(entityType)
+	if ProjectileTuner != nil {
+		if o := ProjectileTuner(owner, entityType); o != nil {
+			t = t.overriddenBy(*o)
+		}
+	}
 	inherit := entityType != ProjectileFishingHook
 	if t.InheritMotion != nil {
 		inherit = *t.InheritMotion
@@ -201,16 +220,14 @@ func PrepareProjectile(opts *world.EntitySpawnOpts, conf *ProjectileBehaviourCon
 			inherit = v
 		}
 	}
-	if !inherit || conf.NoInheritMotion {
-		return
+	if !inherit {
+		return mgl64.Vec3{}
 	}
-	if src, ok := owner.(throwMotionSource); ok {
-		m := src.ThrowMotion()
-		if src.OnGround() {
-			m[1] = 0
-		}
-		opts.Velocity = opts.Velocity.Add(m)
+	m := src.ThrowMotion()
+	if src.OnGround() {
+		m[1] = 0
 	}
+	return m
 }
 
 // scaleLaunch changes the launch velocity of a projectile to the speed passed: a multiplier for arrows, and the

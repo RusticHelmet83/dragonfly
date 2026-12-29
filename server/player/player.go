@@ -146,6 +146,8 @@ type playerData struct {
 	immuneUntil time.Time
 
 	java javaState
+	// botMotion is the throw motion of a player without a session, see SetThrowMotion.
+	botMotion mgl64.Vec3
 
 	deathPos       *mgl64.Vec3
 	deathDimension world.Dimension
@@ -2434,6 +2436,10 @@ func (p *Player) attackEntity(e world.Entity, jab bool) bool {
 		}
 		_, vulnerable, _ := entity.HurtEntity(e, i.AttackDamage(), entity.AttackDamageSource{Attacker: p})
 		if vulnerable {
+			// Java's client slows down for a sprint hit on an end crystal too.
+			if java && (jab || extra > 0) {
+				p.javaAttackerSlow(sprintHit)
+			}
 			p.Exhaust(0.1)
 			meleeSound("strong")
 			p.java.stabHit = true
@@ -2592,6 +2598,19 @@ func (p *Player) attackEntity(e world.Entity, jab bool) bool {
 			meleeSound("sweep")
 		default:
 			meleeSound("strong")
+		}
+	}
+
+	if java {
+		// Before the smash effects, which send the server velocity of the attacker.
+		if jab {
+			// A stab gives a knockback of its own, and a second one with the Knockback enchantment.
+			p.javaAttackerSlow(false)
+			if _, ok := i.Enchantment(enchantment.Knockback); ok {
+				p.javaAttackerSlow(false)
+			}
+		} else if extra > 0 && (result.Accepted() || totemPopped) {
+			p.javaAttackerSlow(sprintHit)
 		}
 	}
 
@@ -2932,6 +2951,12 @@ func (p *Player) spearChargeEntity(living entity.Living, spear item.Spear, damag
 		p.java.sprintUsed = true
 	} else if knockback {
 		living.KnockBack(p.Position(), force, height)
+	}
+	if java && knockback {
+		p.javaAttackerSlow(false)
+		if _, ok := p.spearEnchantment(enchantment.Knockback); ok {
+			p.javaAttackerSlow(false)
+		}
 	}
 	// Like in the Java Edition, every living entity that is affected costs the spear a durability point.
 	p.damageHeldItem()
@@ -3772,6 +3797,7 @@ func (p *Player) teleport(pos mgl64.Vec3) {
 	}
 	p.data.Pos = pos
 	p.data.Vel = mgl64.Vec3{}
+	p.botMotion = mgl64.Vec3{}
 	p.ResetFallDistance()
 	p.resetImpulseContext()
 }
@@ -3799,6 +3825,7 @@ func (p *Player) SmoothTeleport(pos mgl64.Vec3) {
 	}
 	p.data.Pos = pos
 	p.data.Vel = mgl64.Vec3{}
+	p.botMotion = mgl64.Vec3{}
 	p.ResetFallDistance()
 }
 
@@ -3933,13 +3960,20 @@ func (p *Player) SetVelocity(velocity mgl64.Vec3) {
 
 // ThrowMotion returns the movement of the player that is added to the launch velocity of the projectiles it
 // throws or shoots, see entity.PrepareProjectile. It is the movement of the last movement packet, like Java
-// Edition's getKnownMovement. Players without a session, such as bots, return no movement: they calculate the
-// velocity of their throws themselves and do not expect it to change.
+// Edition's getKnownMovement. Players without a session, such as bots, send no packets: they return the movement
+// passed to SetThrowMotion, which is zero unless whatever moves them sets it.
 func (p *Player) ThrowMotion() mgl64.Vec3 {
 	if p.session() == session.Nop {
-		return mgl64.Vec3{}
+		return p.botMotion
 	}
 	return p.data.Vel
+}
+
+// SetThrowMotion sets the movement that ThrowMotion returns for a player without a session. The code that moves such
+// a player calls it with the movement of its last tick to make their throws inherit it, and must then aim with that
+// in mind. It does nothing for players with a session.
+func (p *Player) SetThrowMotion(movement mgl64.Vec3) {
+	p.botMotion = movement
 }
 
 // ClientMotion returns the motion the client of the player is estimated to have at the start of its next tick: the

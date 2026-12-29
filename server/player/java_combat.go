@@ -23,6 +23,7 @@ import (
 //     hit and its upward limit. Sprinting and the Knockback enchantment add a second knockback where the attacker
 //     looks, and the momentum the target has on the server is carried into it.
 //   - A sprint hit uses up the sprint until the player starts it again (the W-tap of Java).
+//   - A hit with extra knockback slows the attacker down like Player.causeExtraKnockback of Java.
 //   - A hit inside the immunity window deals only the difference to the stronger damage and does not restart it.
 //   - Attacking causes no cooldown of any kind, swords sweep, and spear jabs and charges knock back like in Java.
 var JavaCombat func(p *Player) bool
@@ -244,6 +245,27 @@ func (p *Player) javaHitKnockback(target *Player, direct bool, power, lift, extr
 		return
 	}
 	target.applyKnockbackVelocity(v)
+}
+
+// javaAttackerSlow scales the horizontal motion of an attacker by 0.6, which Java does whenever a hit gives extra
+// knockback (Player.causeExtraKnockback). The server velocity is always scaled. felt is set if the client of the
+// attacker does the same itself, which a Java client only does for a sprint hit: it knows nothing of the Knockback
+// enchantment and does not run spear stabs. The vertical motion is left alone.
+func (p *Player) javaAttackerSlow(felt bool) {
+	p.java.motion[0] *= 0.6
+	p.java.motion[2] *= 0.6
+	if !felt {
+		return
+	}
+	if p.session() == session.Nop {
+		p.data.Vel[0] *= 0.6
+		p.data.Vel[2] *= 0.6
+		return
+	}
+	v := p.ClientMotion()
+	v[0] *= 0.6
+	v[2] *= 0.6
+	p.sendMotion(v)
 }
 
 // insideImmunity reports whether e is a player that is still immune from their last hit.
