@@ -3,6 +3,7 @@ package world
 import (
 	"encoding/binary"
 	"slices"
+	"strings"
 
 	"github.com/sandertv/gophertunnel/minecraft/protocol"
 )
@@ -43,6 +44,18 @@ func BiomeDefinitions() ([]protocol.BiomeDefinition, []string) {
 		return index
 	}
 
+	// Vanilla biomes must be sent under their namespaced identifier, such as
+	// "minecraft:jungle". Without it the client does not match them to its own
+	// biomes and uses default grass, foliage and water colours. Tags are not
+	// namespaced, even where they share a biome's name.
+	name := func(id int) string {
+		if n := biomes[id].String(); id > maxVanillaBiomeID || strings.Contains(n, ":") {
+			return n
+		} else {
+			return "minecraft:" + n
+		}
+	}
+
 	ids := make([]int, 0, len(biomes))
 	for id := range biomes {
 		ids = append(ids, id)
@@ -50,13 +63,13 @@ func BiomeDefinitions() ([]protocol.BiomeDefinition, []string) {
 	slices.Sort(ids)
 
 	for _, id := range ids {
-		intern(biomes[id].String())
+		intern(name(id))
 	}
 
 	encodedBiomes := make([]protocol.BiomeDefinition, 0, len(biomes))
 	for _, id := range ids {
 		b := biomes[id]
-		nameIndex := intern(b.String())
+		nameIndex := intern(name(id))
 		tags := b.Tags()
 		tagIndices := make([]uint16, len(tags))
 		for i, tag := range tags {
